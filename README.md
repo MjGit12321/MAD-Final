@@ -20,17 +20,21 @@ To make the smaller test-signed APK for an ARM64 Android phone, run `flutter bui
 
 1. Open **Settings → Open sample workspace**. **Projects** includes **Harbor Crumb Storefront** and **Workshop service bay**.
 2. Open the bakery quote. R0 is ₱9,544.50, R1 is ₱9,244.50 after the discount, and R2 is ₱9,344.50 after the after-hours labor revision. These are fictional test prices.
-3. Tap **New Quotation** for an empty draft. Choose the project, enter the panel sizes, and add any extras. Tap **Save draft** to finish later or **Review / Save** to calculate and confirm. The workshop sample draft demonstrates manual spring selection.
+3. Tap **+** for a new quotation. Choose the project and enter up to five panel sizes in **Door setup**. In **Costs**, assign extras to a panel or the whole quotation. Tap **Save draft** to finish later, or open **Review** to see the cost breakdown, stock cut plans, and prices by panel before saving.
 4. In the saved quote, record customer feedback, apply a discount, or revise the estimate. A price revision returns the quote to **Awaiting feedback**.
 5. In **Preview PDF**, open the native **Print / Save PDF** sheet or use **Share PDF**. Android's print sheet can save to PDF. On iOS, use **Share PDF → Save to Files** where available. Earlier revisions have their own PDF actions.
 
 ## Data and rules
 
-The phone stores work records in `joss-steel.sqlite` and sample records in `joss-steel-sample.sqlite` inside the platform's app database directory. Mobile data persists on that device. There is no desktop database import, sharing, or sync. The normal workspace starts with an unpriced material catalog. Enter shop prices in **Materials** before reviewing an estimate.
+The phone stores work records in `joss-steel.sqlite` and sample records in `joss-steel-sample.sqlite` inside the platform's app database directory. Both catalogs start with the same built-in fictional rates, marked **Sample price**. Replace them with shop prices in **Materials** as needed. Each workspace keeps its own records and price edits.
 
-`lib/costing.dart` implements the roll-up v9 rules adapted from desktop commit `70e2893`. It uses integer thousandths for dimensions and quantities and integer centavos for money. Markup applies to materials only. The spring lookup uses the desktop matrix. Door rules, price rates, and quantities remain provisional until the workshop confirms them. Run the parity tests when changing a desktop or mobile rule.
+`lib/costing.dart` uses the desktop spring matrix and lets the user override its selection. It deducts 30 mm per curtain slat and uses the full panel width for cover slats. Shared center quantities are combined by catalog item. Material-only markup and price snapshots use integer centavos.
 
-`lib/store.dart` owns the SQLite schema and its version. Customers have projects, projects have drafts and immutable estimates, and quotations link their original and current estimates. Estimate snapshots retain material quantities and prices. Pricing revisions write the quotation and its history in one transaction. Add a migration to `onUpgrade` and bump the version before changing an installed schema.
+The stock planner uses the panel width for one barrel-pipe length and two square-bar lengths unless an explicit cut length is entered. It pools stock by material, splits longer default lengths for estimating, and assumes zero cutting loss. It packs up to 16 residual cuts exactly and uses best fit for larger batches. For custom stock, enter its full stock length and price per piece in **Materials**, then enter cut sizes in **Costs**. Review shows required length, purchased pieces, and remainders. Panel amounts divide the final quotation in proportion to saved material costs and pooled shares, with centavo remainders distributed deterministically.
+
+`lib/store.dart` upgrades databases to version 4. The upgrade fills missing built-in work prices by material code and preserves existing prices. Earlier schema upgrades add stock lengths, rule identifiers, and customer/project display snapshots while preserving estimate amounts. New estimates and estimate revisions capture display details at save time. Discount revisions use the retained estimate snapshot. Edit a project's name, company, and address from its **Project actions** menu.
+
+New estimates use the report's 30 mm curtain deduction by default. In a single-panel Harbor Crumb sample, turn on **Use the Harbor Crumb benchmark** to reproduce the earlier one-lock, full-width test. The separate two-lock fixture with the deduction totals ₱9,592.15. The available desktop checkout predates the report's v13 source, so estimates created from the report use the `roll-up-v13-report` identifier.
 
 ## Verify
 
@@ -39,6 +43,8 @@ flutter analyze
 flutter test
 ```
 
-The tests use disposable SQLite databases, including an injected revision-write failure. They also exercise startup recovery, navigation at phone width, the bakery total, historical prices, approval, and generation of original and revised PDFs.
+The tests use disposable SQLite databases and cover migration, project edits, historical PDF details, discounts, the one-lock and two-lock bakery fixtures, stock packing, and an injected revision-write failure.
 
-The current build passed all 11 automated tests and `flutter analyze`. Both Android APK variants built successfully. The ARM64 APK signature was verified. Installation, launch, and the native print/share flow remain unverified because the local Android emulator stalled during boot. The iOS project requires a build and device test on macOS.
+On December 11, 2026, `flutter analyze --no-pub` reported no issues, all 26 tests passed, and the ARM64 Android test APK built successfully.
+
+An isolated build on an Infinix X670 running Android 13 opened the sample workspace, saved a project rename, and reopened the linked quotation and PDF afterward. Android's Save as PDF screen and share chooser both opened from the sample document.

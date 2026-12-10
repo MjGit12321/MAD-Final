@@ -4,6 +4,7 @@ import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 
 import 'costing.dart';
+import 'stock.dart';
 
 const statuses = ['Awaiting feedback', 'Approved', 'For revision'];
 const categories = [
@@ -16,12 +17,17 @@ const categories = [
   'BARREL',
 ];
 String now() => DateTime.now().toUtc().toIso8601String();
+const harborCrumbProject = 'Harbor Crumb Storefront';
+const legacyRuleVersion = 'roll-up-v9';
+const reportRuleVersion = 'roll-up-v13-report';
+const benchmarkRuleVersion = 'harbor-crumb-full-width-benchmark';
 RecordRow decode(Object? value) => jsonDecode(value as String) as RecordRow;
 RecordRow copy(RecordRow value) => decode(jsonEncode(value));
 
 class SteelStore {
-  SteelStore(this.db);
+  SteelStore(this.db, [this._sample = false]);
   final Database db;
+  final bool _sample;
 
   static Future<SteelStore> open({
     bool sample = false,
@@ -29,26 +35,81 @@ class SteelStore {
     DatabaseFactory? factory,
   }) async {
     final backend = factory ?? databaseFactory;
+    final sampleCatalog = referenceCatalog(true);
     final db = await backend.openDatabase(
       path.join(
         directory ?? await backend.getDatabasesPath(),
         sample ? 'joss-steel-sample.sqlite' : 'joss-steel.sqlite',
       ),
       options: OpenDatabaseOptions(
-        version: 1,
+        version: 4,
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
+        onUpgrade: (db, oldVersion, _) async {
+          if (oldVersion < 2) {
+            await db.execute(
+              'ALTER TABLE materials ADD COLUMN $_stockLengthColumn',
+            );
+            for (final entry in standardStockLengths.entries) {
+              await db.update(
+                'materials',
+                {'stock_length_mm': entry.value},
+                where: 'code = ?',
+                whereArgs: [entry.key],
+              );
+            }
+          }
+          if (oldVersion < 3) {
+            await db.execute(
+              "ALTER TABLE estimates ADD COLUMN rule_version TEXT NOT NULL DEFAULT 'legacy-unversioned'",
+            );
+            await db.execute('ALTER TABLE estimates ADD COLUMN document TEXT');
+            final existing = await db.rawQuery('''
+              SELECT e.id, e.cost, $_documentFields FROM estimates e
+              JOIN projects p ON p.id = e.project_id JOIN customers c ON c.id = p.customer_id
+            ''');
+            for (final estimate in existing) {
+              final cost = decode(estimate['cost']);
+              await db.update(
+                'estimates',
+                {
+                  'rule_version': cost['fullWidthCurtain'] == true
+                      ? benchmarkRuleVersion
+                      : cost.containsKey('panelTotals')
+                      ? 'mobile-stock-preview'
+                      : legacyRuleVersion,
+                  'document': jsonEncode(_document(estimate)),
+                },
+                where: 'id = ?',
+                whereArgs: [estimate['id']],
+              );
+            }
+          }
+          if (oldVersion < 4 && !sample) {
+            for (final material in sampleCatalog) {
+              await db.update(
+                'materials',
+                {
+                  'price': material['price'],
+                  'temporary': material['temporary'],
+                },
+                where: 'code = ? AND price IS NULL',
+                whereArgs: [material['code']],
+              );
+            }
+          }
+        },
         onCreate: (db, _) async {
           for (final sql in _schema) {
             await db.execute(sql);
           }
-          for (final row in referenceCatalog(sample)) {
+          for (final row in sampleCatalog) {
             await db.insert('materials', row);
           }
           if (sample) await _seedSample(db);
         },
       ),
     );
-    return SteelStore(db);
+    return SteelStore(db, sample);
   }
 
   Future<List<RecordRow>> materials() =>
@@ -63,7 +124,8 @@ class SteelStore {
   );
   Future<List<RecordRow>> quotations() => db.rawQuery('''
     SELECT q.*, p.id AS project_id, p.name AS project_name, p.company, p.address,
-      c.name AS customer, c.email, c.phone, e.inputs, e.cost, original.created AS original_date
+      c.name AS customer, c.email, c.phone, e.inputs, e.cost, e.rule_version,
+      original.created AS original_date
     FROM quotations q JOIN estimates e ON e.id = q.estimate_id
       JOIN estimates original ON original.id = q.original_estimate_id
       JOIN projects p ON p.id = e.project_id JOIN customers c ON c.id = p.customer_id
@@ -161,25 +223,51 @@ class SteelStore {
     String name,
     String company,
     String address,
-  ) {
+  ) => db.insert('projects', {
+    'customer_id': customer,
+    ..._projectFields(name, company, address),
+  });
+
+  RecordRow _projectFields(String name, String company, String address) {
     name = requiredText(name, 'a project name');
     if (company.trim().length > 120 || address.trim().length > 250) {
       throw const RuleError('Company or address is too long.');
     }
-    return db.insert('projects', {
-      'customer_id': customer,
-      'name': name,
-      'company': company.trim(),
-      'address': address.trim(),
-    });
+    return {'name': name, 'company': company.trim(), 'address': address.trim()};
+  }
+
+  Future<void> updateProject(
+    RecordRow previous,
+    String name,
+    String company,
+    String address,
+  ) async {
+    final changed = await db.update(
+      'projects',
+      _projectFields(name, company, address),
+      where: 'id = ? AND customer_id = ? AND name = ? AND company = ? AND address = ?',
+      whereArgs: [
+        previous['id'],
+        previous['customer_id'],
+        previous['name'],
+        previous['company'],
+        previous['address'],
+      ],
+    );
+    if (changed != 1) {
+      throw const RuleError(
+        'Project details changed. Reopen the record before editing.',
+      );
+    }
   }
 
   Future<void> addMaterial(
     String category,
     String name,
     String unit,
-    String price,
-  ) async {
+    String price, {
+    String stockLengthMetres = '',
+  }) async {
     category = category
         .trim()
         .toUpperCase()
@@ -187,6 +275,14 @@ class SteelStore {
         .replaceAll(RegExp('-+'), '-');
     name = requiredText(name, 'a material name');
     unit = requiredText(unit, 'a unit', 16);
+    final length = stockLengthMetres.trim().isEmpty
+        ? null
+        : scaled(stockLengthMetres, 3, 100, 100000, 'stock length');
+    if (length != null && unit.toLowerCase() != 'pc') {
+      throw const RuleError(
+        'Use pc as the unit for materials sold by stock length.',
+      );
+    }
     if (category.length > 16 ||
         !RegExp(r'^[A-Z0-9]+(?:-[A-Z0-9]+)*$').hasMatch(category)) {
       throw const RuleError(
@@ -221,6 +317,7 @@ class SteelStore {
         'unit': unit,
         'price': priceCents,
         'temporary': 0,
+        'stock_length_mm': length,
       });
     });
   }
@@ -277,6 +374,35 @@ class SteelStore {
     },
   );
 
+  Future<(RecordRow, List<RecordRow>)> previewQuotation(RecordRow draft) =>
+      _priceQuotation(db, draft);
+
+  Future<(RecordRow, List<RecordRow>)> _priceQuotation(
+    DatabaseExecutor executor,
+    RecordRow draft,
+  ) async {
+    final catalog = await executor.query('materials');
+    // The historical desktop benchmark uses the full curtain width.
+    final fullWidthCurtain =
+        _sample &&
+        draft['harborBenchmark'] == true &&
+        rows(draft['panels']).length == 1 &&
+        (await executor.query(
+          'projects',
+          columns: ['id'],
+          where: 'id = ? AND name = ?',
+          whereArgs: [draft['project'], harborCrumbProject],
+        )).isNotEmpty;
+    return (
+      const Costing().calculate(
+        draft,
+        catalog,
+        fullWidthCurtain: fullWidthCurtain,
+      ),
+      catalog,
+    );
+  }
+
   Future<int> saveQuotation(
     RecordRow draft,
     RecordRow preview, {
@@ -286,10 +412,7 @@ class SteelStore {
   }) {
     return db.transaction((tx) async {
       final project = draft['project'] as int;
-      final cost = const Costing().calculate(
-        draft,
-        await tx.query('materials'),
-      );
+      final (cost, _) = await _priceQuotation(tx, draft);
       if (jsonEncode(preview) != jsonEncode(cost)) {
         throw const RuleError(
           'Catalog prices changed. Review the new amounts before saving.',
@@ -302,6 +425,10 @@ class SteelStore {
         'inputs': jsonEncode(draft),
         'cost': jsonEncode(cost),
         'created': timestamp,
+        'rule_version': cost['fullWidthCurtain'] == true
+            ? benchmarkRuleVersion
+            : reportRuleVersion,
+        'document': jsonEncode(await _projectDocument(tx, project)),
       });
       final int id;
       if (editing == null) {
@@ -465,13 +592,50 @@ class SteelStore {
   }
 }
 
+const _stockLengthColumn =
+    'stock_length_mm INTEGER CHECK(stock_length_mm BETWEEN 1 AND 100000)';
+
+const _documentFields =
+    'p.name AS project_name, p.company, p.address, '
+    'c.name AS customer, c.email, c.phone';
+const _documentKeys = [
+  'project_name',
+  'company',
+  'address',
+  'customer',
+  'email',
+  'phone',
+];
+
+RecordRow _document(RecordRow row) => {
+  for (final key in _documentKeys) key: row[key],
+};
+
+Future<RecordRow> _projectDocument(
+  DatabaseExecutor executor,
+  int project,
+) async => _document(
+  (await executor.rawQuery(
+    '''
+      SELECT $_documentFields FROM projects p
+      JOIN customers c ON c.id = p.customer_id WHERE p.id = ?
+    ''',
+    [project],
+  )).single,
+);
+
+RecordRow quotationDocument(RecordRow quote, RecordRow estimate) => {
+  ...quote,
+  if (estimate['document'] != null) ...decode(estimate['document']),
+};
+
 final _schema = [
   'CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL)',
   "CREATE TABLE projects (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), name TEXT NOT NULL, company TEXT NOT NULL, address TEXT NOT NULL, next_quote INTEGER NOT NULL DEFAULT 0)",
-  'CREATE TABLE materials (code TEXT PRIMARY KEY, category TEXT NOT NULL, name TEXT NOT NULL, unit TEXT NOT NULL, price INTEGER CHECK(price >= 0), temporary INTEGER NOT NULL DEFAULT 0, UNIQUE(category, name COLLATE NOCASE))',
+  'CREATE TABLE materials (code TEXT PRIMARY KEY, category TEXT NOT NULL, name TEXT NOT NULL, unit TEXT NOT NULL, price INTEGER CHECK(price >= 0), temporary INTEGER NOT NULL DEFAULT 0, $_stockLengthColumn, UNIQUE(category, name COLLATE NOCASE))',
   'CREATE TABLE drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL, inputs TEXT NOT NULL, version INTEGER NOT NULL, updated TEXT NOT NULL)',
   'CREATE TABLE draft_versions (draft_id INTEGER NOT NULL REFERENCES drafts(id) ON DELETE CASCADE, number INTEGER NOT NULL, inputs TEXT NOT NULL, created TEXT NOT NULL, PRIMARY KEY(draft_id, number))',
-  'CREATE TABLE estimates (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), inputs TEXT NOT NULL, cost TEXT NOT NULL, created TEXT NOT NULL)',
+  'CREATE TABLE estimates (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), inputs TEXT NOT NULL, cost TEXT NOT NULL, created TEXT NOT NULL, rule_version TEXT NOT NULL, document TEXT)',
   "CREATE TABLE quotations (id INTEGER PRIMARY KEY, estimate_id INTEGER NOT NULL UNIQUE REFERENCES estimates(id), original_estimate_id INTEGER NOT NULL UNIQUE REFERENCES estimates(id), name TEXT NOT NULL, number INTEGER NOT NULL, original INTEGER NOT NULL CHECK(original >= 0), current INTEGER NOT NULL CHECK(current >= 0), revision INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Awaiting feedback', remarks TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL)",
   'CREATE TABLE revisions (quote_id INTEGER NOT NULL REFERENCES quotations(id), number INTEGER NOT NULL, previous INTEGER NOT NULL, amount INTEGER NOT NULL, reason TEXT NOT NULL, kind TEXT NOT NULL, created TEXT NOT NULL, previous_estimate_id INTEGER NOT NULL REFERENCES estimates(id), estimate_id INTEGER NOT NULL REFERENCES estimates(id), PRIMARY KEY(quote_id, number))',
   'CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
@@ -505,6 +669,7 @@ List<RecordRow> referenceCatalog(bool sample) {
     'unit': unit,
     'price': sample ? (bakeryRates[code] ?? demo) * 100 : null,
     'temporary': sample ? 1 : 0,
+    'stock_length_mm': standardStockLengths[code],
   };
   return [
     for (final thickness in [4, 5])
@@ -572,7 +737,7 @@ Future<void> _seedSample(DatabaseExecutor db) async {
   });
   final project = await db.insert('projects', {
     'customer_id': bakery,
-    'name': 'Harbor Crumb Storefront',
+    'name': harborCrumbProject,
     'company': 'Harbor Crumb Bakery',
     'address': '24 Market Lane, Sample City',
     'next_quote': 1,
@@ -594,12 +759,19 @@ Future<void> _seedSample(DatabaseExecutor db) async {
     ],
   });
   final timestamp = now();
-  final cost = const Costing().calculate(draft, await db.query('materials'));
+  final document = jsonEncode(await _projectDocument(db, project));
+  final cost = const Costing().calculate(
+    draft,
+    await db.query('materials'),
+    legacySample: true,
+  );
   final estimate = await db.insert('estimates', {
     'project_id': project,
     'inputs': jsonEncode(draft),
     'cost': jsonEncode(cost),
     'created': timestamp,
+    'rule_version': legacyRuleVersion,
+    'document': document,
   });
   final original = cost['quoted'] as int;
   final id = await db.insert('quotations', {
@@ -628,12 +800,15 @@ Future<void> _seedSample(DatabaseExecutor db) async {
   final revisedCost = const Costing().calculate(
     revised,
     await db.query('materials'),
+    legacySample: true,
   );
   final revisedEstimate = await db.insert('estimates', {
     'project_id': project,
     'inputs': jsonEncode(revised),
     'cost': jsonEncode(revisedCost),
     'created': now(),
+    'rule_version': legacyRuleVersion,
+    'document': document,
   });
   await SteelStore._revision(
     db,

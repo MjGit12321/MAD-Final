@@ -8,6 +8,7 @@ import 'package:printing/printing.dart';
 import 'costing.dart';
 import 'editor.dart';
 import 'store.dart';
+import 'theme.dart';
 import 'widgets.dart';
 
 class QuoteDetails extends StatefulWidget {
@@ -47,8 +48,8 @@ class _QuoteDetailsState extends State<QuoteDetails> {
       if (!mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
-          builder: (_) => Scaffold(
-            appBar: AppBar(title: Text('Saved estimate · R$revision')),
+          builder: (context) => Scaffold(
+            appBar: steelAppBar(context, 'Saved estimate · R$revision'),
             body: ListView(
               padding: const EdgeInsets.all(16),
               children: [
@@ -58,11 +59,10 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                     children: [
                       for (final size in cost['measurements'] as List)
                         Text(size as String),
-                      Text('Quoted amount for this revision  ${peso(amount)}'),
                     ],
                   ),
                 ),
-                card(CostSummary(cost)),
+                card(CostSummary(cost, quotedAmount: amount)),
               ],
             ),
           ),
@@ -139,6 +139,7 @@ class _QuoteDetailsState extends State<QuoteDetails> {
             projects: widget.projects,
             catalog: catalog,
             quote: quote,
+            sample: widget.sample,
           ),
         ),
       );
@@ -158,7 +159,7 @@ class _QuoteDetailsState extends State<QuoteDetails> {
     try {
       final estimate = await store.estimate(estimateId);
       final bytes = await createPdf(
-        quote,
+        quotationDocument(quote, estimate),
         decode(estimate['cost']),
         revision,
         amount,
@@ -169,8 +170,8 @@ class _QuoteDetailsState extends State<QuoteDetails> {
       final file = 'Joss-Steel-Q${quote['id']}-R$revision.pdf';
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
-          builder: (_) => Scaffold(
-            appBar: AppBar(title: Text('Quotation PDF · R$revision')),
+          builder: (context) => Scaffold(
+            appBar: steelAppBar(context, 'Quotation PDF · R$revision'),
             body: PdfPreview(
               build: (_) => bytes,
               pdfFileName: file,
@@ -245,10 +246,53 @@ class _QuoteDetailsState extends State<QuoteDetails> {
     }
   }
 
+  Widget revisionCard(
+    RecordRow quote, {
+    required String title,
+    required int estimate,
+    required int revision,
+    required int amount,
+    required String date,
+    int? previous,
+    String reason = '',
+  }) => RecordCard(
+    icon: Icons.history_outlined,
+    title: title,
+    subtitle: date.isEmpty ? null : dateLabel(date),
+    details: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (previous != null) moneyRow(context, 'Previous amount', previous),
+        moneyRow(
+          context,
+          previous == null ? 'Original amount' : 'New amount',
+          amount,
+        ),
+        if (reason.isNotEmpty) Text(reason),
+        Wrap(
+          spacing: 8,
+          children: [
+            TextButton(
+              onPressed: () => viewVersion(estimate, revision, amount),
+              child: const Text('View breakdown'),
+            ),
+            TextButton.icon(
+              onPressed: () =>
+                  previewPdf(quote, estimate, revision, amount, date),
+              icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+              label: const Text('PDF'),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Quotation'),
+    appBar: steelAppBar(
+      context,
+      'Quotation',
       actions: [
         IconButton(
           onPressed: refresh,
@@ -273,36 +317,77 @@ class _QuoteDetailsState extends State<QuoteDetails> {
         }
         final (quote, history) = state.data!;
         final originalDate = input(quote, 'original_date');
+        final current = quote['current'] as int;
+        final savedCost = decode(quote['cost']);
+        final savedAmount = savedCost['quoted'] as int;
+        final palette = SteelPalette.of(context);
         return ListView(
-          padding: const EdgeInsets.all(16),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            16,
+            16,
+            16 + MediaQuery.paddingOf(context).bottom,
+          ),
           children: [
+            TotalPanel(
+              'Current quotation amount',
+              current,
+              details: Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  RecordLabel.status(input(quote, 'status')),
+                  RecordLabel('R${quote['revision']}'),
+                  if (widget.sample)
+                    const RecordLabel(
+                      'Sample workspace',
+                      tone: LabelTone.warning,
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
             card(
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     input(quote, 'name'),
-                    style: Theme.of(context).textTheme.headlineSmall,
+                    style: Theme.of(context).textTheme.titleLarge,
                   ),
-                  Text(
-                    [
-                      quote['customer'],
-                      quote['company'],
-                      quote['address'],
-                    ].where((item) => item != '').join(' · '),
+                  const SizedBox(height: 8),
+                  for (final key in [
+                    'project_name',
+                    'customer',
+                    'company',
+                    'address',
+                  ])
+                    if (input(quote, key).isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text(
+                          input(quote, key),
+                          style: TextStyle(color: palette.secondary),
+                        ),
+                      ),
+                  const Divider(),
+                  moneyRow(
+                    context,
+                    'Original amount',
+                    quote['original'] as int,
                   ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '${quote['status']} · Revision ${quote['revision']}',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  Text('Original  ${peso(quote['original'] as int)}'),
-                  Text(
-                    'Current  ${peso(quote['current'] as int)}',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  if (input(quote, 'remarks').isNotEmpty)
+                  if (current != savedAmount) ...[
+                    moneyRow(context, 'Saved estimate amount', savedAmount),
+                    moneyRow(
+                      context,
+                      'Discounts since the saved estimate',
+                      savedAmount - current,
+                    ),
+                  ],
+                  if (input(quote, 'remarks').isNotEmpty) ...[
+                    const SizedBox(height: 8),
                     Text(input(quote, 'remarks')),
+                  ],
                 ],
               ),
             ),
@@ -317,7 +402,7 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                     quote,
                     quote['estimate_id'] as int,
                     quote['revision'] as int,
-                    quote['current'] as int,
+                    current,
                     history.isEmpty
                         ? originalDate
                         : input(history.first, 'created'),
@@ -338,54 +423,32 @@ class _QuoteDetailsState extends State<QuoteDetails> {
               ],
             ),
             heading(context, 'Revision history'),
-            Card(
-              child: ListTile(
-                title: const Text('R0 · Original quotation'),
-                onTap: () => viewVersion(
-                  quote['original_estimate_id'] as int,
-                  0,
-                  quote['original'] as int,
-                ),
-                trailing: TextButton(
-                  onPressed: () => previewPdf(
-                    quote,
-                    quote['original_estimate_id'] as int,
-                    0,
-                    quote['original'] as int,
-                    originalDate,
-                  ),
-                  child: const Text('PDF'),
-                ),
-              ),
+            revisionCard(
+              quote,
+              title: 'R0 · Original quotation',
+              estimate: quote['original_estimate_id'] as int,
+              revision: 0,
+              amount: quote['original'] as int,
+              date: originalDate,
             ),
             for (final revision in history.reversed)
-              Card(
-                child: ListTile(
-                  onTap: () => viewVersion(
-                    revision['estimate_id'] as int,
-                    revision['number'] as int,
-                    revision['amount'] as int,
-                  ),
-                  title: Text('R${revision['number']} · ${revision['kind']}'),
-                  subtitle: Text(
-                    '${peso(revision['previous'] as int)} → ${peso(revision['amount'] as int)}\n'
-                    '${dateLabel(input(revision, 'created'))}\n${revision['reason']}',
-                  ),
-                  isThreeLine: true,
-                  trailing: TextButton(
-                    onPressed: () => previewPdf(
-                      quote,
-                      revision['estimate_id'] as int,
-                      revision['number'] as int,
-                      revision['amount'] as int,
-                      input(revision, 'created'),
-                    ),
-                    child: const Text('PDF'),
-                  ),
-                ),
+              revisionCard(
+                quote,
+                title: 'R${revision['number']} · ${revision['kind']}',
+                estimate: revision['estimate_id'] as int,
+                revision: revision['number'] as int,
+                amount: revision['amount'] as int,
+                date: input(revision, 'created'),
+                previous: revision['previous'] as int,
+                reason: input(revision, 'reason'),
               ),
-            heading(context, 'Saved estimate'),
-            card(CostSummary(decode(quote['cost']))),
+            card(
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: const Text('Saved estimate'),
+                children: [CostSummary(savedCost, quotedAmount: current)],
+              ),
+            ),
           ],
         );
       },
@@ -406,63 +469,215 @@ Future<Uint8List> createPdf(
 }) async {
   final regular = await rootBundle.load('assets/roboto-regular.ttf');
   final bold = await rootBundle.load('assets/roboto-bold.ttf');
+  final logoAsset = await rootBundle.load('assets/joss-logo.jpg');
+  final logo = pdf.MemoryImage(
+    logoAsset.buffer.asUint8List(
+      logoAsset.offsetInBytes,
+      logoAsset.lengthInBytes,
+    ),
+  );
   final document = pdf.Document(
+    title: input(quote, 'name'),
+    author: 'Joss Steel Fabrication Services',
     theme: pdf.ThemeData.withFont(
       base: pdf.Font.ttf(regular),
       bold: pdf.Font.ttf(bold),
     ),
   );
+  final dated = DateTime.tryParse(date)?.toLocal();
+  final originalDate =
+      DateTime.tryParse(input(quote, 'original_date')) ?? dated;
+  final formatDate = DateFormat('MMM dd, yyyy');
+  final control =
+      'Q-${originalDate?.year ?? '----'}-${input(quote, 'id').padLeft(3, '0')}';
+  final measurements = (cost['measurements'] as List).cast<String>();
+  final prices = panelPrices(cost, amount);
+  final navy = PdfColor.fromInt(0xff172230);
+  final rule = PdfColor.fromInt(0xffc8d3e0);
+  final inset = PdfColor.fromInt(0xffe4edf8);
+  final strong = pdf.TextStyle(fontWeight: pdf.FontWeight.bold);
+
+  pdf.Widget info(String label, String text) => pdf.Padding(
+    padding: const pdf.EdgeInsets.only(bottom: 8, right: 12),
+    child: pdf.Column(
+      crossAxisAlignment: pdf.CrossAxisAlignment.start,
+      children: [
+        pdf.Text(label, style: strong),
+        pdf.Text(text.isEmpty ? '-' : text),
+      ],
+    ),
+  );
+
+  pdf.Widget cell(String value, {bool header = false, bool end = false}) =>
+      pdf.Padding(
+        padding: const pdf.EdgeInsets.all(8),
+        child: pdf.Text(
+          value,
+          textAlign: end ? pdf.TextAlign.right : pdf.TextAlign.left,
+          style: header ? strong : null,
+        ),
+      );
+
   document.addPage(
     pdf.MultiPage(
       pageFormat: PdfPageFormat.a4,
-      margin: const pdf.EdgeInsets.all(44),
+      margin: const pdf.EdgeInsets.all(40),
+      footer: (context) => pdf.Align(
+        alignment: pdf.Alignment.centerRight,
+        child: pdf.Text(
+          '$control  ·  R$revision  ·  ${context.pageNumber} / ${context.pagesCount}',
+          style: const pdf.TextStyle(fontSize: 9),
+        ),
+      ),
       build: (_) => [
-        pdf.Text(
-          'JOSS STEEL',
-          style: pdf.TextStyle(
-            fontSize: 24,
-            fontWeight: pdf.FontWeight.bold,
-            color: PdfColor.fromInt(0xff172230),
+        pdf.Container(
+          color: navy,
+          padding: const pdf.EdgeInsets.all(12),
+          child: pdf.Row(
+            children: [
+              pdf.Container(
+                color: PdfColors.white,
+                width: 62,
+                height: 48,
+                child: pdf.Image(logo, fit: pdf.BoxFit.contain),
+              ),
+              pdf.SizedBox(width: 14),
+              pdf.Expanded(
+                child: pdf.Column(
+                  crossAxisAlignment: pdf.CrossAxisAlignment.start,
+                  children: [
+                    pdf.Text(
+                      'JOSS STEEL',
+                      style: pdf.TextStyle(
+                        fontSize: 23,
+                        color: PdfColors.white,
+                        fontWeight: pdf.FontWeight.bold,
+                      ),
+                    ),
+                    pdf.Text(
+                      'FABRICATION SERVICES',
+                      style: const pdf.TextStyle(
+                        color: PdfColors.white,
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
-        pdf.Text(
-          'FABRICATION SERVICES',
-          style: pdf.TextStyle(color: PdfColor.fromInt(0xff8c4a0a)),
-        ),
-        pdf.Divider(),
-        pdf.SizedBox(height: 12),
-        pdf.Text(
-          sample ? 'SAMPLE QUOTATION' : 'QUOTATION',
-          style: pdf.TextStyle(fontSize: 17, fontWeight: pdf.FontWeight.bold),
-        ),
-        pdf.Text('${quote['name']}  ·  Revision $revision'),
-        if (date.isNotEmpty) pdf.Text('Date  ${dateLabel(date)}'),
-        pdf.SizedBox(height: 18),
-        for (final item in [
-          ('customer', 'Customer'),
-          ('company', 'Company'),
-          ('address', 'Address'),
-          ('project_name', 'Project'),
-        ])
-          if (input(quote, item.$1).isNotEmpty)
-            pdf.Padding(
-              padding: const pdf.EdgeInsets.only(bottom: 4),
-              child: pdf.Text('${item.$2}  ${quote[item.$1]}'),
-            ),
         pdf.SizedBox(height: 16),
         pdf.Text(
-          'Manual roll-up door',
-          style: pdf.TextStyle(fontWeight: pdf.FontWeight.bold),
+          sample ? 'SAMPLE QUOTATION' : 'CUSTOMER QUOTATION',
+          style: pdf.TextStyle(fontSize: 18, fontWeight: pdf.FontWeight.bold),
         ),
-        for (final measurement in cost['measurements'] as List)
-          pdf.Text(measurement as String),
-        pdf.Divider(),
-        pdf.Align(
-          alignment: pdf.Alignment.centerRight,
-          child: pdf.Text(
-            'Total  PHP ${decimalMoney(amount)}',
-            style: pdf.TextStyle(fontSize: 18, fontWeight: pdf.FontWeight.bold),
-          ),
+        pdf.SizedBox(height: 4),
+        pdf.Text('${quote['name']}  ·  Revision $revision'),
+        pdf.SizedBox(height: 16),
+        pdf.Row(
+          crossAxisAlignment: pdf.CrossAxisAlignment.start,
+          children: [
+            pdf.Expanded(
+              child: pdf.Column(
+                crossAxisAlignment: pdf.CrossAxisAlignment.start,
+                children: [
+                  info('Customer', input(quote, 'customer')),
+                  info('Phone', input(quote, 'phone')),
+                  if (input(quote, 'email').isNotEmpty)
+                    info('Email', input(quote, 'email')),
+                ],
+              ),
+            ),
+            pdf.Expanded(
+              child: pdf.Column(
+                crossAxisAlignment: pdf.CrossAxisAlignment.start,
+                children: [
+                  info('Project', input(quote, 'project_name')),
+                  if (input(quote, 'company').isNotEmpty)
+                    info('Company', input(quote, 'company')),
+                  if (input(quote, 'address').isNotEmpty)
+                    info('Installation address', input(quote, 'address')),
+                ],
+              ),
+            ),
+            pdf.Expanded(
+              child: pdf.Column(
+                crossAxisAlignment: pdf.CrossAxisAlignment.start,
+                children: [
+                  info('Control number', control),
+                  if (dated != null) ...[
+                    info('Issued', formatDate.format(dated)),
+                    info(
+                      'Valid until',
+                      formatDate.format(
+                        DateTime(dated.year, dated.month, dated.day + 7),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+        pdf.SizedBox(height: 12),
+        pdf.Table(
+          border: pdf.TableBorder.all(color: rule, width: .6),
+          columnWidths: const {
+            0: pdf.FixedColumnWidth(55),
+            2: pdf.FixedColumnWidth(117),
+          },
+          children: [
+            pdf.TableRow(
+              repeat: true,
+              decoration: pdf.BoxDecoration(color: inset),
+              children: [
+                cell('Qty / Unit', header: true),
+                cell('Description', header: true),
+                cell('Amount (PHP)', header: true, end: true),
+              ],
+            ),
+            if (prices.length > 1)
+              for (final (i, price) in prices.indexed)
+                pdf.TableRow(
+                  children: [
+                    cell('1 set'),
+                    cell('Manual roll-up door · ${measurements[i]}'),
+                    cell(decimalMoney(price), end: true),
+                  ],
+                )
+            else
+              pdf.TableRow(
+                children: [
+                  cell('1 set'),
+                  cell(['Manual roll-up door', ...measurements].join('\n')),
+                  cell(decimalMoney(amount), end: true),
+                ],
+              ),
+            pdf.TableRow(
+              decoration: pdf.BoxDecoration(color: inset),
+              children: [
+                cell(''),
+                cell('Total quotation amount', header: true, end: true),
+                cell(decimalMoney(amount), header: true, end: true),
+              ],
+            ),
+          ],
+        ),
+        pdf.SizedBox(height: 20),
+        pdf.Text('Terms and conditions', style: strong),
+        pdf.SizedBox(height: 6),
+        pdf.Text('50% down payment and 50% upon delivery.'),
+        pdf.SizedBox(height: 4),
+        pdf.Text(
+          'Prices are subject to change. This quotation is subject to office confirmation and approval.',
+        ),
+        pdf.SizedBox(height: 32),
+        pdf.Row(
+          children: [
+            pdf.Expanded(child: pdf.Text('Prepared by  __________________')),
+            pdf.Expanded(child: pdf.Text('Checked by  __________________')),
+          ],
         ),
       ],
     ),
