@@ -1,0 +1,669 @@
+import 'dart:convert';
+
+import 'package:path/path.dart' as path;
+import 'package:sqflite/sqflite.dart';
+
+import 'costing.dart';
+
+const statuses = ['Awaiting feedback', 'Approved', 'For revision'];
+const categories = [
+  'BARS',
+  'SLATS',
+  'PLATES',
+  'GUIDE',
+  'SPRING',
+  'WHEELS',
+  'BARREL',
+];
+String now() => DateTime.now().toUtc().toIso8601String();
+RecordRow decode(Object? value) => jsonDecode(value as String) as RecordRow;
+RecordRow copy(RecordRow value) => decode(jsonEncode(value));
+
+class SteelStore {
+  SteelStore(this.db);
+  final Database db;
+
+  static Future<SteelStore> open({
+    bool sample = false,
+    String? directory,
+    DatabaseFactory? factory,
+  }) async {
+    final backend = factory ?? databaseFactory;
+    final db = await backend.openDatabase(
+      path.join(
+        directory ?? await backend.getDatabasesPath(),
+        sample ? 'joss-steel-sample.sqlite' : 'joss-steel.sqlite',
+      ),
+      options: OpenDatabaseOptions(
+        version: 1,
+        onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
+        onCreate: (db, _) async {
+          for (final sql in _schema) {
+            await db.execute(sql);
+          }
+          for (final row in referenceCatalog(sample)) {
+            await db.insert('materials', row);
+          }
+          if (sample) await _seedSample(db);
+        },
+      ),
+    );
+    return SteelStore(db);
+  }
+
+  Future<List<RecordRow>> materials() =>
+      db.query('materials', orderBy: 'category, name COLLATE NOCASE');
+  Future<List<RecordRow>> customers() =>
+      db.query('customers', orderBy: 'name COLLATE NOCASE');
+  Future<List<RecordRow>> projects() => db.rawQuery(
+    'SELECT p.*, c.name AS customer, c.email, c.phone FROM projects p JOIN customers c ON c.id = p.customer_id ORDER BY p.name COLLATE NOCASE',
+  );
+  Future<List<RecordRow>> drafts() => db.rawQuery(
+    'SELECT d.*, p.name AS project_name FROM drafts d JOIN projects p ON p.id = d.project_id ORDER BY d.updated DESC',
+  );
+  Future<List<RecordRow>> quotations() => db.rawQuery('''
+    SELECT q.*, p.id AS project_id, p.name AS project_name, p.company, p.address,
+      c.name AS customer, c.email, c.phone, e.inputs, e.cost, original.created AS original_date
+    FROM quotations q JOIN estimates e ON e.id = q.estimate_id
+      JOIN estimates original ON original.id = q.original_estimate_id
+      JOIN projects p ON p.id = e.project_id JOIN customers c ON c.id = p.customer_id
+    ORDER BY q.updated DESC''');
+  Future<List<RecordRow>> draftHistory(int id) => db.query(
+    'draft_versions',
+    where: 'draft_id = ?',
+    whereArgs: [id],
+    orderBy: 'number DESC',
+  );
+  Future<List<RecordRow>> history(int id) => db.query(
+    'revisions',
+    where: 'quote_id = ?',
+    whereArgs: [id],
+    orderBy: 'number DESC',
+  );
+
+  RecordRow _contact(String name, String email, String phone) {
+    name = requiredText(name, 'a customer name');
+    email = email.trim();
+    phone = phone.trim();
+    if (email.isNotEmpty &&
+        (email.length > 254 ||
+            !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email))) {
+      throw const RuleError('Enter a valid email address.');
+    }
+    if (phone.isNotEmpty &&
+        (!RegExp(r'^\+?[0-9 ()-]+$').hasMatch(phone) ||
+            phone.replaceAll(RegExp(r'\D'), '').length < 7 ||
+            phone.replaceAll(RegExp(r'\D'), '').length > 15)) {
+      throw const RuleError('Enter a valid phone number (7–15 digits).');
+    }
+    return {'name': name, 'email': email, 'phone': phone};
+  }
+
+  Future<int> addCustomer(String name, String email, String phone) =>
+      db.insert('customers', _contact(name, email, phone));
+
+  Future<void> updateCustomer(
+    RecordRow previous,
+    String name,
+    String email,
+    String phone,
+  ) async {
+    final changed = await db.update(
+      'customers',
+      _contact(name, email, phone),
+      where: 'id = ? AND name = ? AND email = ? AND phone = ?',
+      whereArgs: [
+        previous['id'],
+        previous['name'],
+        previous['email'],
+        previous['phone'],
+      ],
+    );
+    if (changed != 1) {
+      throw const RuleError(
+        'Customer details changed. Reopen the record before editing.',
+      );
+    }
+  }
+
+  Future<void> deleteCustomer(RecordRow previous) => db.transaction((tx) async {
+    final project = await tx.query(
+      'projects',
+      columns: ['id'],
+      limit: 1,
+      where: 'customer_id = ?',
+      whereArgs: [previous['id']],
+    );
+    if (project.isNotEmpty) {
+      throw const RuleError(
+        'This customer has a project and cannot be deleted.',
+      );
+    }
+    final changed = await tx.delete(
+      'customers',
+      where: 'id = ? AND name = ? AND email = ? AND phone = ?',
+      whereArgs: [
+        previous['id'],
+        previous['name'],
+        previous['email'],
+        previous['phone'],
+      ],
+    );
+    if (changed != 1) {
+      throw const RuleError(
+        'Customer details changed. Reopen the record before deleting.',
+      );
+    }
+  });
+
+  Future<int> addProject(
+    int customer,
+    String name,
+    String company,
+    String address,
+  ) {
+    name = requiredText(name, 'a project name');
+    if (company.trim().length > 120 || address.trim().length > 250) {
+      throw const RuleError('Company or address is too long.');
+    }
+    return db.insert('projects', {
+      'customer_id': customer,
+      'name': name,
+      'company': company.trim(),
+      'address': address.trim(),
+    });
+  }
+
+  Future<void> addMaterial(
+    String category,
+    String name,
+    String unit,
+    String price,
+  ) async {
+    category = category
+        .trim()
+        .toUpperCase()
+        .replaceAll(RegExp(r'\s+'), '-')
+        .replaceAll(RegExp('-+'), '-');
+    name = requiredText(name, 'a material name');
+    unit = requiredText(unit, 'a unit', 16);
+    if (category.length > 16 ||
+        !RegExp(r'^[A-Z0-9]+(?:-[A-Z0-9]+)*$').hasMatch(category)) {
+      throw const RuleError(
+        'Use a category of 1–16 letters, digits, or hyphens.',
+      );
+    }
+    final priceCents = price.trim().isEmpty ? null : cents(price, 'unit price');
+    await db.transaction((tx) async {
+      final existing = await tx.query(
+        'materials',
+        where: 'category = ?',
+        whereArgs: [category],
+      );
+      if (existing.any(
+        (m) => input(m, 'name').toLowerCase() == name.toLowerCase(),
+      )) {
+        throw const RuleError(
+          'A material with that name already exists in this category.',
+        );
+      }
+      var highest = 0;
+      for (final material in existing) {
+        final code = input(material, 'code');
+        if (!code.startsWith('$category-')) continue;
+        final number = int.tryParse(code.substring(category.length + 1)) ?? 0;
+        if (number > highest) highest = number;
+      }
+      await tx.insert('materials', {
+        'code': '$category-${(highest + 1).toString().padLeft(3, '0')}',
+        'category': category,
+        'name': name,
+        'unit': unit,
+        'price': priceCents,
+        'temporary': 0,
+      });
+    });
+  }
+
+  Future<void> setPrice(String code, String price) async {
+    await db.update(
+      'materials',
+      {
+        'price': price.trim().isEmpty ? null : cents(price, 'unit price'),
+        'temporary': 0,
+      },
+      where: 'code = ?',
+      whereArgs: [code],
+    );
+  }
+
+  Future<int> saveDraft(RecordRow draft, {RecordRow? loaded}) => db.transaction(
+    (tx) async {
+      final project = draft['project'] as int;
+      final timestamp = now();
+      final name = input(draft, 'name').trim();
+      final version = loaded == null ? 1 : (loaded['version'] as int) + 1;
+      final payload = jsonEncode(draft);
+      final row = {
+        'name': name.isEmpty
+            ? 'Quotation draft'
+            : requiredText(name, 'a draft title'),
+        'inputs': payload,
+        'updated': timestamp,
+        'version': version,
+      };
+      final int id;
+      if (loaded == null) {
+        id = await tx.insert('drafts', {...row, 'project_id': project});
+      } else {
+        id = loaded['id'] as int;
+        final changed = await tx.update(
+          'drafts',
+          row,
+          where: 'id = ? AND project_id = ? AND version = ?',
+          whereArgs: [id, project, loaded['version']],
+        );
+        if (changed != 1) {
+          throw const RuleError('This draft changed. Reopen it before saving.');
+        }
+      }
+      await tx.insert('draft_versions', {
+        'draft_id': id,
+        'number': version,
+        'inputs': payload,
+        'created': timestamp,
+      });
+      return id;
+    },
+  );
+
+  Future<int> saveQuotation(
+    RecordRow draft,
+    RecordRow preview, {
+    RecordRow? editing,
+    String reason = '',
+    RecordRow? fromDraft,
+  }) {
+    return db.transaction((tx) async {
+      final project = draft['project'] as int;
+      final cost = const Costing().calculate(
+        draft,
+        await tx.query('materials'),
+      );
+      if (jsonEncode(preview) != jsonEncode(cost)) {
+        throw const RuleError(
+          'Catalog prices changed. Review the new amounts before saving.',
+        );
+      }
+      final timestamp = now();
+      final amount = cost['quoted'] as int;
+      final estimate = await tx.insert('estimates', {
+        'project_id': project,
+        'inputs': jsonEncode(draft),
+        'cost': jsonEncode(cost),
+        'created': timestamp,
+      });
+      final int id;
+      if (editing == null) {
+        final projectRow = (await tx.query(
+          'projects',
+          where: 'id = ?',
+          whereArgs: [project],
+        )).single;
+        final next = (projectRow['next_quote'] as int) + 1;
+        await tx.update(
+          'projects',
+          {'next_quote': next},
+          where: 'id = ?',
+          whereArgs: [project],
+        );
+        final name = input(draft, 'name').trim();
+        id = await tx.insert('quotations', {
+          'estimate_id': estimate,
+          'original_estimate_id': estimate,
+          'name': name.isEmpty
+              ? '${projectRow['name']} - Quotation $next'
+              : requiredText(name, 'a quotation title'),
+          'number': next,
+          'original': amount,
+          'current': amount,
+          'updated': timestamp,
+        });
+      } else {
+        id = editing['id'] as int;
+        if (editing['project_id'] != project) {
+          throw const RuleError(
+            'The estimate must belong to this quotation’s project.',
+          );
+        }
+        await _revision(
+          tx,
+          editing,
+          amount,
+          requiredText(reason, 'a revision reason', 250),
+          'Estimate revision',
+          updates: {'estimate_id': estimate},
+        );
+      }
+      if (fromDraft != null) {
+        final deleted = await tx.delete(
+          'drafts',
+          where: 'id = ? AND project_id = ? AND version = ?',
+          whereArgs: [fromDraft['id'], project, fromDraft['version']],
+        );
+        if (deleted != 1) {
+          throw const RuleError(
+            'This draft changed. Reopen it before converting it.',
+          );
+        }
+      }
+      return id;
+    });
+  }
+
+  int previewDiscount(RecordRow quote, String value, String reason) {
+    requiredText(reason, 'a revision reason', 250);
+    final discount = cents(value, 'discount');
+    final current = quote['current'] as int;
+    if (discount <= 0 || discount > current) {
+      throw const RuleError(
+        'Enter a positive discount no greater than the current total.',
+      );
+    }
+    return current - discount;
+  }
+
+  Future<void> discount(RecordRow quote, String value, String reason) =>
+      db.transaction(
+        (tx) => _revision(
+          tx,
+          quote,
+          previewDiscount(quote, value, reason),
+          reason.trim(),
+          'Discount',
+        ),
+      );
+
+  static Future<void> _revision(
+    DatabaseExecutor tx,
+    RecordRow quote,
+    int amount,
+    String reason,
+    String kind, {
+    RecordRow updates = const {},
+  }) async {
+    final revision = (quote['revision'] as int) + 1;
+    final timestamp = now();
+    await _updateQuote(tx, quote, {
+      ...updates,
+      'current': amount,
+      'revision': revision,
+      'status': statuses.first,
+      'updated': timestamp,
+    });
+    await tx.insert('revisions', {
+      'quote_id': quote['id'],
+      'number': revision,
+      'previous': quote['current'],
+      'amount': amount,
+      'reason': reason,
+      'kind': kind,
+      'created': timestamp,
+      'previous_estimate_id': quote['estimate_id'],
+      'estimate_id': updates['estimate_id'] ?? quote['estimate_id'],
+    });
+  }
+
+  Future<void> feedback(RecordRow quote, String status, String remarks) {
+    if (!statuses.contains(status) || remarks.trim().length > 250) {
+      throw const RuleError(
+        'Select a status and use at most 250 characters for remarks.',
+      );
+    }
+    return db.transaction(
+      (tx) => _updateQuote(tx, quote, {
+        'status': status,
+        'remarks': remarks.trim(),
+        'updated': now(),
+      }),
+    );
+  }
+
+  static Future<void> _updateQuote(
+    DatabaseExecutor tx,
+    RecordRow quote,
+    RecordRow changes,
+  ) async {
+    final version = quote['version'] as int;
+    final changed = await tx.update(
+      'quotations',
+      {...changes, 'version': version + 1},
+      where: 'id = ? AND version = ?',
+      whereArgs: [quote['id'], version],
+    );
+    if (changed != 1) {
+      throw const RuleError(
+        'This quotation changed. Reopen it and review the current amount.',
+      );
+    }
+  }
+
+  Future<RecordRow> estimate(int id) async =>
+      (await db.query('estimates', where: 'id = ?', whereArgs: [id])).single;
+  Future<String?> setting(String key) async =>
+      (await db.query(
+            'settings',
+            where: 'key = ?',
+            whereArgs: [key],
+          )).firstOrNull?['value']
+          as String?;
+  Future<void> setSetting(String key, String value) async {
+    await db.insert('settings', {
+      'key': key,
+      'value': value,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+}
+
+final _schema = [
+  'CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL)',
+  "CREATE TABLE projects (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), name TEXT NOT NULL, company TEXT NOT NULL, address TEXT NOT NULL, next_quote INTEGER NOT NULL DEFAULT 0)",
+  'CREATE TABLE materials (code TEXT PRIMARY KEY, category TEXT NOT NULL, name TEXT NOT NULL, unit TEXT NOT NULL, price INTEGER CHECK(price >= 0), temporary INTEGER NOT NULL DEFAULT 0, UNIQUE(category, name COLLATE NOCASE))',
+  'CREATE TABLE drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL, inputs TEXT NOT NULL, version INTEGER NOT NULL, updated TEXT NOT NULL)',
+  'CREATE TABLE draft_versions (draft_id INTEGER NOT NULL REFERENCES drafts(id) ON DELETE CASCADE, number INTEGER NOT NULL, inputs TEXT NOT NULL, created TEXT NOT NULL, PRIMARY KEY(draft_id, number))',
+  'CREATE TABLE estimates (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), inputs TEXT NOT NULL, cost TEXT NOT NULL, created TEXT NOT NULL)',
+  "CREATE TABLE quotations (id INTEGER PRIMARY KEY, estimate_id INTEGER NOT NULL UNIQUE REFERENCES estimates(id), original_estimate_id INTEGER NOT NULL UNIQUE REFERENCES estimates(id), name TEXT NOT NULL, number INTEGER NOT NULL, original INTEGER NOT NULL CHECK(original >= 0), current INTEGER NOT NULL CHECK(current >= 0), revision INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Awaiting feedback', remarks TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL)",
+  'CREATE TABLE revisions (quote_id INTEGER NOT NULL REFERENCES quotations(id), number INTEGER NOT NULL, previous INTEGER NOT NULL, amount INTEGER NOT NULL, reason TEXT NOT NULL, kind TEXT NOT NULL, created TEXT NOT NULL, previous_estimate_id INTEGER NOT NULL REFERENCES estimates(id), estimate_id INTEGER NOT NULL REFERENCES estimates(id), PRIMARY KEY(quote_id, number))',
+  'CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+  'CREATE INDEX projects_customer ON projects(customer_id)',
+  'CREATE INDEX drafts_project ON drafts(project_id)',
+  'CREATE INDEX estimates_project ON estimates(project_id)',
+];
+
+List<RecordRow> referenceCatalog(bool sample) {
+  const bakeryRates = {
+    'SLAT-04-PLAIN': 32,
+    'GUIDE-8FT': 250,
+    'BOTTOM': 80,
+    'SIDE-PLATE-13': 250,
+    'BARREL-PIPE-S20': 650,
+    'BARS-SQUARE-05': 450,
+    'ROLLER': 150,
+    'SPRING-I': 450,
+    'LOCK': 75,
+  };
+  RecordRow material(
+    String code,
+    String category,
+    String name,
+    String unit,
+    int demo,
+  ) => {
+    'code': code,
+    'category': category,
+    'name': name,
+    'unit': unit,
+    'price': sample ? (bakeryRates[code] ?? demo) * 100 : null,
+    'temporary': sample ? 1 : 0,
+  };
+  return [
+    for (final thickness in [4, 5])
+      for (final color in ['PLAIN', 'COLOR'])
+        material(
+          'SLAT-0$thickness-$color',
+          'SLATS',
+          '0.$thickness mm ${color == 'PLAIN' ? 'silver' : 'colored'} slats',
+          'm',
+          40 + (thickness - 4) * 10 + (color == 'COLOR' ? 5 : 0),
+        ),
+    for (final feet in [8, 10, 12, 14]) ...[
+      material(
+        'GUIDE-${feet}FT',
+        'GUIDE',
+        '$feet ft side guide',
+        'pc',
+        feet * 50,
+      ),
+      material(
+        'CENTER-GUIDE-${feet}FT',
+        'GUIDE',
+        '$feet ft center guide',
+        'pc',
+        50 + feet * 25,
+      ),
+    ],
+    material('BOTTOM', 'BARS', 'Bottom bar', 'ft', 100),
+    material('SIDE-PLATE-13', 'PLATES', '13 in side plate', 'pc', 500),
+    material('SIDE-PLATE-14', 'PLATES', '14 in side plate', 'pc', 600),
+    material('CENTER-PLATE-13', 'PLATES', '13 in center plate', 'pc', 250),
+    material('CENTER-PLATE-14', 'PLATES', '14 in center plate', 'pc', 300),
+    material('FOOTBOLT', 'BARS', 'Footbolt', 'pc', 150),
+    material(
+      'BARREL-PIPE-S20',
+      'BARREL',
+      'Schedule 20 barrel pipe (6 m)',
+      'pc',
+      600,
+    ),
+    material('BARS-SQUARE-05', 'BARS', '½ in square bar (6 m)', 'pc', 500),
+    material('ROLLER', 'WHEELS', 'Roller wheel', 'pc', 250),
+    for (final spring in springs.entries)
+      material(
+        'SPRING-${spring.key}',
+        'SPRING',
+        'Spring ${spring.key} — ${spring.value}',
+        'pc',
+        550 + (spring.key.codeUnitAt(0) - 65) * 20,
+      ),
+    material('LOCK', 'HARDWARE', 'Extra lock', 'pc', 400),
+  ];
+}
+
+Future<void> _seedSample(DatabaseExecutor db) async {
+  final bakery = await db.insert('customers', {
+    'name': 'Mara Santos (sample)',
+    'email': 'mara@example.test',
+    'phone': '09171234567',
+  });
+  final workshop = await db.insert('customers', {
+    'name': 'Cedar Workshop (sample)',
+    'email': '',
+    'phone': '',
+  });
+  final project = await db.insert('projects', {
+    'customer_id': bakery,
+    'name': 'Harbor Crumb Storefront',
+    'company': 'Harbor Crumb Bakery',
+    'address': '24 Market Lane, Sample City',
+    'next_quote': 1,
+  });
+  final other = await db.insert('projects', {
+    'customer_id': workshop,
+    'name': 'Workshop service bay',
+    'company': '',
+    'address': '',
+  });
+  final draft = newDraft(project);
+  rows(draft['panels']).first.addAll({'height': '2', 'width': '3'});
+  draft.addAll({
+    'labor': '300',
+    'expenses': '10',
+    'markup': '10',
+    'extras': [
+      {'code': 'LOCK', 'qty': '1'},
+    ],
+  });
+  final timestamp = now();
+  final cost = const Costing().calculate(draft, await db.query('materials'));
+  final estimate = await db.insert('estimates', {
+    'project_id': project,
+    'inputs': jsonEncode(draft),
+    'cost': jsonEncode(cost),
+    'created': timestamp,
+  });
+  final original = cost['quoted'] as int;
+  final id = await db.insert('quotations', {
+    'estimate_id': estimate,
+    'original_estimate_id': estimate,
+    'name': 'Harbor Crumb Storefront - Quotation 1',
+    'number': 1,
+    'original': original,
+    'current': original,
+    'updated': timestamp,
+  });
+  await SteelStore._revision(
+    db,
+    {
+      'id': id,
+      'revision': 0,
+      'version': 0,
+      'estimate_id': estimate,
+      'current': original,
+    },
+    original - 30000,
+    'Customer requested a storefront discount',
+    'Discount',
+  );
+  final revised = copy(draft)..addAll({'labor': '400', 'discount': '300'});
+  final revisedCost = const Costing().calculate(
+    revised,
+    await db.query('materials'),
+  );
+  final revisedEstimate = await db.insert('estimates', {
+    'project_id': project,
+    'inputs': jsonEncode(revised),
+    'cost': jsonEncode(revisedCost),
+    'created': now(),
+  });
+  await SteelStore._revision(
+    db,
+    {
+      'id': id,
+      'revision': 1,
+      'version': 1,
+      'estimate_id': estimate,
+      'current': original - 30000,
+    },
+    revisedCost['quoted'] as int,
+    'Customer requested after-hours work',
+    'Estimate revision',
+    updates: {'estimate_id': revisedEstimate},
+  );
+  final manual = newDraft(other);
+  rows(manual['panels']).first
+      .addAll({'height': '3', 'width': '3.6', 'spring': 'H', 'springCount': 2});
+  final inputs = jsonEncode(manual);
+  final draftId = await db.insert('drafts', {
+    'project_id': other,
+    'name': 'Workshop draft',
+    'inputs': inputs,
+    'version': 1,
+    'updated': timestamp,
+  });
+  await db.insert('draft_versions', {
+    'draft_id': draftId,
+    'number': 1,
+    'inputs': inputs,
+    'created': timestamp,
+  });
+}
