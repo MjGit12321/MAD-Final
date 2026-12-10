@@ -58,6 +58,13 @@ flutter:
     - assets/roboto-regular.ttf
     - assets/roboto-bold.ttf
     - assets/roboto_license.txt
+    - assets/joss-logo.jpg
+  fonts:
+    - family: Roboto
+      fonts:
+        - asset: assets/roboto-regular.ttf
+        - asset: assets/roboto-bold.ttf
+          weight: 700
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in

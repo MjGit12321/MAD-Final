@@ -1,5 +1,7 @@
 import 'package:intl/intl.dart';
 
+import 'stock.dart';
+
 typedef RecordRow = Map<String, Object?>;
 
 class RuleError implements Exception {
@@ -96,6 +98,20 @@ const _matrix = [
   return (cell[0].toUpperCase(), cell.length);
 }
 
+(String, int)? resolveSpring(RecordRow panel, (String, int)? automatic) {
+  final code = input(panel, 'spring');
+  if (code.isNotEmpty) {
+    final count = panel['springCount'];
+    if (!springs.containsKey(code) || (count != 1 && count != 2)) {
+      throw const RuleError(
+        'Select a valid manual spring and one or two springs.',
+      );
+    }
+    return (code, count as int);
+  }
+  return automatic;
+}
+
 RecordRow newPanel() => {
   'height': '',
   'width': '',
@@ -103,6 +119,7 @@ RecordRow newPanel() => {
   'color': 'Silver',
   'spring': '',
   'springCount': 1,
+  'cuts': <String, Object?>{},
   'slats': '',
   'adjust': <String, Object?>{},
 };
@@ -123,13 +140,53 @@ RecordRow newDraft(int project) => {
 List<RecordRow> rows(Object? value) => (value as List).cast<RecordRow>();
 String input(RecordRow row, String key) => (row[key] ?? '').toString();
 
+final _sixMetreStockName = RegExp(
+  r'(?:^|[^\d.])6(?:\.0+)?\s*(?:m|metres?|meters?)\b',
+  caseSensitive: false,
+);
+
+int? stockLength(RecordRow material) {
+  final configured =
+      standardStockLengths[material['code']] ??
+      material['stock_length_mm'] as int?;
+  if (configured != null) return configured;
+  return input(material, 'unit').toLowerCase() == 'pc' &&
+          _sixMetreStockName.hasMatch(input(material, 'name'))
+      ? 6000
+      : null;
+}
+
+int stockCutLength(
+  String raw,
+  int stockSize, [
+  String label = 'stock cut length',
+]) => scaled(raw, 3, 100, stockSize < 6000 ? stockSize : 6000, label);
+
+List<int> panelPrices(RecordRow cost, int quoted) {
+  final totals = (cost['panelWeights'] ?? cost['panelTotals']) as List?;
+  return totals == null ? [] : allocateAmount(quoted, totals.cast<int>());
+}
+
+int _sharedCount(String raw) {
+  final count = int.tryParse(raw);
+  if (count == null || count < 1 || count > 10000) {
+    throw const RuleError('Use 1 to 10,000 whole pieces for shared materials.');
+  }
+  return count;
+}
+
 class Costing {
   const Costing();
 
-  RecordRow calculate(RecordRow draft, List<RecordRow> catalog) {
+  RecordRow calculate(
+    RecordRow draft,
+    List<RecordRow> catalog, {
+    bool legacySample = false,
+    bool fullWidthCurtain = false,
+  }) {
     final panels = rows(draft['panels']);
-    if (panels.isEmpty || panels.length > 3) {
-      throw const RuleError('Select one to three panels.');
+    if (panels.isEmpty || panels.length > 5) {
+      throw const RuleError('Select one to five panels.');
     }
     final height = panels
         .map((p) => scaled(input(p, 'height'), 3, 100, 100000, 'height'))
@@ -137,7 +194,8 @@ class Costing {
     final width = panels
         .map((p) => scaled(input(p, 'width'), 3, 100, 100000, 'width'))
         .toList();
-    if (width.reduce((a, b) => a + b) > 100000) {
+    final combinedWidth = width.reduce((a, b) => a + b);
+    if (combinedWidth > 100000) {
       throw const RuleError('Combined panel width cannot exceed 100 metres.');
     }
     final tallest = height.reduce((a, b) => a > b ? a : b);
@@ -150,6 +208,8 @@ class Costing {
     final plate = draft['plate'] as int;
     final materials = {for (final row in catalog) row['code'] as String: row};
     final lines = <RecordRow>[];
+    final panelMaterials = List.filled(panels.length, 0);
+    final stockCuts = <String, List<StockCut>>{};
 
     void line(
       String code,
@@ -157,6 +217,10 @@ class Costing {
       int panel, {
       String? label,
       bool extra = false,
+      List<int>? weights,
+      int? stockSize,
+      List<List<StockCut>>? bars,
+      int? maxQuantity,
     }) {
       final material = materials[code];
       if (material == null) {
@@ -168,11 +232,22 @@ class Costing {
           'Set a unit price for ${material['name']} in Materials.',
         );
       }
-      final limit = !extra && code.startsWith('SLAT-') ? 200000000 : 10000000;
+      final limit =
+          maxQuantity ??
+          (!extra && code.startsWith('SLAT-') ? 200000000 : 10000000);
       if (qty <= 0 || qty > limit) {
         throw RuleError(
           'Quantity for ${material['name']} is outside the allowed range.',
         );
+      }
+      final amount = roundRatio(price * qty, 1000);
+      if (panel > 0) {
+        panelMaterials[panel - 1] += amount;
+      } else {
+        final allocation = allocateAmount(amount, weights ?? width);
+        for (final (index, share) in allocation.indexed) {
+          panelMaterials[index] += share;
+        }
       }
       lines.add({
         'code': code,
@@ -180,11 +255,45 @@ class Costing {
         'unit': material['unit'],
         'price': price,
         'qty': qty,
-        'total': roundRatio(price * qty, 1000),
+        'total': amount,
         'panel': panel,
         'extra': extra,
         'temporary': material['temporary'] == 1,
+        if (bars != null) ...{
+          'stockLength': stockSize,
+          'bars': [
+            for (final bar in bars)
+              [
+                for (final cut in bar)
+                  {'panel': cut.panel, 'mm': cut.millimetres},
+              ],
+          ],
+        },
       });
+    }
+
+    void stockLine(String code, int size, List<List<StockCut>> bars) {
+      final weights = List.filled(panels.length, 0);
+      final owners = <int>{};
+      for (final cut in bars.expand((bar) => bar)) {
+        owners.add(cut.panel);
+        if (cut.panel > 0) {
+          weights[cut.panel - 1] += cut.millimetres * combinedWidth;
+        } else {
+          for (final (index, panelWidth) in width.indexed) {
+            weights[index] += cut.millimetres * panelWidth;
+          }
+        }
+      }
+      line(
+        code,
+        bars.length * 1000,
+        owners.length == 1 ? owners.single : 0,
+        weights: weights,
+        stockSize: size,
+        bars: bars,
+        maxQuantity: bars.length * 1000,
+      );
     }
 
     for (var i = 0; i < panels.length; i++) {
@@ -198,11 +307,7 @@ class Costing {
           'Height exceeds a 14 ft guide. Confirm the arrangement with the installer.',
         );
       }
-      var spring = lookupSpring(h, w);
-      final manual = input(p, 'spring');
-      if (spring == null && springs.containsKey(manual)) {
-        spring = (manual, p['springCount'] as int);
-      }
+      final spring = resolveSpring(p, lookupSpring(h, w));
       if (spring == null &&
           (adjust['SPRING'] != 'omit' || adjust['ROLLER'] != 'omit')) {
         throw RuleError(
@@ -257,7 +362,7 @@ class Costing {
       part(
         'CURTAIN',
         slat,
-        slats * w,
+        slats * (legacySample || fullWidthCurtain ? w : w - 30),
         places: 3,
         title: 'Slats — $thickness mm, $color',
       );
@@ -279,48 +384,109 @@ class Costing {
           panels.length == 1 ? 2000 : 1000,
         );
       }
-      final stock = (w + 5999) ~/ 6000 * 1000;
-      part('BARREL-PIPE-S20', 'BARREL-PIPE-S20', stock);
-      part('BARS-SQUARE-05', 'BARS-SQUARE-05', stock);
+      for (final (code, pieces) in [
+        ('BARREL-PIPE-S20', 1),
+        ('BARS-SQUARE-05', 2),
+      ]) {
+        final reserved = input(adjust, code).trim();
+        if (reserved == 'omit') continue;
+        final size = standardStockLengths[code]!;
+        if (legacySample) {
+          part(code, code, (w + size - 1) ~/ size * 1000);
+          continue;
+        }
+        final lengths = (p['cuts'] as RecordRow?) ?? const <String, Object?>{};
+        final specified = input(lengths, code).trim();
+        final length = specified.isEmpty
+            ? w
+            : stockCutLength(specified, size, '${partNames[code]} cut length');
+        final cuts = <StockCut>[
+          for (var piece = 0; piece < pieces; piece++)
+            for (var left = length; left > 0; left -= size)
+              (panel: i + 1, millimetres: left > size ? size : left),
+        ];
+        if (reserved.isEmpty) {
+          (stockCuts[code] ??= []).addAll(cuts);
+        } else {
+          final planned = planStock(size, cuts);
+          final actual = scaled(reserved, 3, 1000, 10000000, partNames[code]!);
+          if (actual % 1000 != 0 || actual ~/ 1000 < planned.length) {
+            throw RuleError(
+              'Panel ${i + 1} needs at least ${planned.length} whole stock pieces for ${partNames[code]}.',
+            );
+          }
+          planned.addAll(
+            List.generate(actual ~/ 1000 - planned.length, (_) => <StockCut>[]),
+          );
+          stockLine(code, size, planned);
+        }
+      }
       part('ROLLER', 'ROLLER', spring?.$2 == 2 ? 4000 : 3000);
       part('SPRING', 'SPRING-${spring?.$1}', (spring?.$2 ?? 0) * 1000);
     }
     final shared = draft['shared'] as RecordRow;
-    for (var i = 1; i < panels.length; i++) {
-      for (final item in [
-        ('CENTER-GUIDE', 'CENTER-GUIDE-${guide}FT'),
-        ('CENTER-PLATE', 'CENTER-PLATE-$plate'),
-        ('FOOTBOLT', 'FOOTBOLT'),
-      ]) {
-        final change = shared['${item.$1}-$i'] as String?;
+    for (final (key, code) in [
+      ('CENTER-GUIDE', 'CENTER-GUIDE-${guide}FT'),
+      ('CENTER-PLATE', 'CENTER-PLATE-$plate'),
+      ('FOOTBOLT', 'FOOTBOLT'),
+    ]) {
+      if (panels.length == 1) break;
+      final override = input(shared, key).trim();
+      if (override == 'omit') continue;
+      final weights = List.filled(panels.length, 0);
+      var quantity = 0;
+      for (var i = 1; i < panels.length; i++) {
+        // Older drafts can still carry adjustments for individual connections.
+        final change = override.isEmpty ? input(shared, '$key-$i').trim() : '';
         if (change == 'omit') continue;
-        if (item.$1 == 'CENTER-GUIDE' && guide == null) {
-          throw const RuleError('Height exceeds a 14 ft center guide.');
-        }
-        final count = change == null || change.isEmpty
-            ? 1
-            : int.tryParse(change);
-        if (count == null || count < 1 || count > 10000) {
-          throw const RuleError(
-            'Use positive whole pieces for shared materials.',
-          );
-        }
-        line(
-          item.$2,
-          count * 1000,
-          0,
-          label:
-              'Panels $i–${i + 1} · ${materials[item.$2]?['name'] ?? item.$2}',
-        );
+        final count = change.isEmpty ? 1 : _sharedCount(change);
+        weights[i - 1] += count;
+        weights[i] += count;
+        quantity += count;
       }
+      if (override.isNotEmpty) quantity = _sharedCount(override);
+      if (quantity == 0) continue;
+      if (key == 'CENTER-GUIDE' && guide == null) {
+        throw const RuleError('Height exceeds a 14 ft center guide.');
+      }
+      line(
+        code,
+        quantity * 1000,
+        0,
+        weights: weights,
+        maxQuantity: (panels.length - 1) * 10000000,
+      );
     }
     for (final extra in rows(draft['extras'])) {
-      line(
-        input(extra, 'code'),
-        scaled(input(extra, 'qty'), 3, 1, 10000000, 'extra quantity'),
-        0,
-        extra: true,
-      );
+      final code = input(extra, 'code');
+      final panel = extra['panel'] as int? ?? 0;
+      if (panel < 0 || panel > panels.length) {
+        throw const RuleError(
+          'Choose an existing panel for each extra material.',
+        );
+      }
+      final qty = scaled(input(extra, 'qty'), 3, 1, 10000000, 'extra quantity');
+      final material = materials[code];
+      final size = material == null ? null : stockLength(material);
+      final cut = input(extra, 'cutLength').trim();
+      if (size != null && cut.isNotEmpty) {
+        if (qty % 1000 != 0) {
+          throw const RuleError('Enter a whole number of stock cuts.');
+        }
+        final length = stockCutLength(cut, size);
+        (stockCuts[code] ??= []).addAll(
+          List.filled(qty ~/ 1000, (panel: panel, millimetres: length)),
+        );
+      } else {
+        if (size != null && qty % 1000 != 0) {
+          throw const RuleError('Enter a whole number of stock pieces.');
+        }
+        line(code, qty, panel, extra: true);
+      }
+    }
+    for (final entry in stockCuts.entries) {
+      final size = stockLength(materials[entry.key] ?? {'code': entry.key})!;
+      stockLine(entry.key, size, planStock(size, entry.value));
     }
     if (lines.isEmpty) throw const RuleError('Include at least one material.');
     final materialsTotal = lines.fold<int>(
@@ -353,6 +519,11 @@ class Costing {
       'total': total,
       'discount': discount,
       'quoted': total - discount,
+      if (fullWidthCurtain) 'fullWidthCurtain': true,
+      if (!legacySample)
+        'panelWeights': materialsTotal == 0
+            ? List.filled(panels.length, 1)
+            : panelMaterials,
       'measurements': [
         for (var i = 0; i < panels.length; i++)
           '${panels.length == 1 ? '' : 'Panel ${i + 1} · '}${quantity(width[i])} m wide × ${quantity(height[i])} m high',
