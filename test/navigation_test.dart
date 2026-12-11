@@ -66,6 +66,9 @@ void main() {
       find.widgetWithText(TextField, 'Customer name'),
       'Test customer',
     );
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a phone number.'), findsOneWidget);
     await tester.enterText(phone, phoneNumber);
     await tester.enterText(email, emailAddress);
     await tester.runAsync(() async {
@@ -177,113 +180,122 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('5 panels').last);
     await tester.pumpAndSettle();
-    expect(find.text('Panel 5 materials'), findsOneWidget);
+    expect(find.text('Panel 5'), findsOneWidget);
+    expect(find.text('Opening width (m)'), findsOneWidget);
+    expect(find.text('Opening height (m)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
   for (final (width, dark, scale) in [
+    (320.0, false, 1.0),
     (320.0, true, 1.5),
+    (390.0, true, 1.0),
     (390.0, false, 1.5),
+    (430.0, false, 1.0),
     (430.0, true, 1.5),
   ]) {
-    testWidgets('Workspace and quote editor fit at ${width.toInt()} dp', (
-      tester,
-    ) async {
-      tester.view.physicalSize = Size(width, 844);
-      tester.view.devicePixelRatio = 1;
-      tester.platformDispatcher.textScaleFactorTestValue = scale;
-      addTearDown(tester.view.reset);
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    testWidgets(
+      'Workspace and quote editor fit at ${width.toInt()} dp and ${scale}x text',
+      (tester) async {
+        tester.view.physicalSize = Size(width, 844);
+        tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 
-      final longName = List.filled(4, 'West Harbor Bakery Extension').join(' ');
-      late Directory dir;
-      late SteelStore store;
-      await tester.runAsync(() async {
-        sqfliteFfiInit();
-        dir = await Directory.systemTemp.createTemp('joss-steel-phone-');
-        store = await SteelStore.open(
-          directory: dir.path,
-          factory: databaseFactoryFfi,
-          sample: true,
+        final longName = List.filled(
+          4,
+          'West Harbor Bakery Extension',
+        ).join(' ');
+        late Directory dir;
+        late SteelStore store;
+        await tester.runAsync(() async {
+          sqfliteFfiInit();
+          dir = await Directory.systemTemp.createTemp('joss-steel-phone-');
+          store = await SteelStore.open(
+            directory: dir.path,
+            factory: databaseFactoryFfi,
+            sample: true,
+          );
+          final customer = (await store.customers()).first['id'] as int;
+          await store.addProject(customer, longName, '', '');
+          await store.setSetting('theme', dark ? 'dark' : 'light');
+          await tester.pumpWidget(
+            JossSteelApp(open: ({bool sample = false}) async => store),
+          );
+          await _renderUntil(tester, find.text('Recent quotations'));
+        });
+        addTearDown(() async {
+          await store.db.close();
+          await dir.delete(recursive: true);
+        });
+        await tester.pumpAndSettle();
+        expect(
+          Theme.of(tester.element(find.text('Recent quotations'))).brightness,
+          dark ? Brightness.dark : Brightness.light,
         );
-        final customer = (await store.customers()).first['id'] as int;
-        await store.addProject(customer, longName, '', '');
-        await store.setSetting('theme', dark ? 'dark' : 'light');
-        await tester.pumpWidget(
-          JossSteelApp(open: ({bool sample = false}) async => store),
+        await tester.tap(
+          find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.text('Projects'),
+          ),
         );
-        await _renderUntil(tester, find.text('Recent quotations'));
-      });
-      addTearDown(() async {
-        await store.db.close();
-        await dir.delete(recursive: true);
-      });
-      await tester.pumpAndSettle();
-      expect(
-        Theme.of(tester.element(find.text('Recent quotations'))).brightness,
-        dark ? Brightness.dark : Brightness.light,
-      );
-      await tester.tap(
-        find.descendant(
-          of: find.byType(NavigationBar),
-          matching: find.text('Projects'),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Search projects'),
-        'West Harbor',
-      );
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text(longName));
-      await tester.pumpAndSettle();
-      expect(find.text(longName).hitTestable(), findsOneWidget);
-      await tester.tap(find.text(longName));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.byTooltip('New Quotation'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('New Quotation'));
-      await tester.pumpAndSettle();
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Search projects'),
+          'West Harbor',
+        );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text(longName));
+        await tester.pumpAndSettle();
+        expect(find.text(longName).hitTestable(), findsOneWidget);
+        await tester.tap(find.text(longName));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.byTooltip('New Quotation'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('New Quotation'));
+        await tester.pumpAndSettle();
 
-      Finder inputField(String label) =>
-          find.widgetWithText(TextFormField, label);
-      final height = inputField('Height (m)');
-      final panelWidth = inputField('Width (m)');
-      await tester.tap(find.text('Continue to Costs'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Enter a valid height'), findsOneWidget);
-      expect(height.hitTestable(), findsOneWidget);
+        Finder inputField(String label) =>
+            find.widgetWithText(TextFormField, label);
+        final height = inputField('Height (m)');
+        final panelWidth = inputField('Width (m)');
+        await tester.tap(find.text('Continue to Costs'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Enter a valid height'), findsOneWidget);
+        expect(height.hitTestable(), findsOneWidget);
 
-      await tester.enterText(height, '2');
-      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(panelWidth);
-      await tester.enterText(panelWidth, '3');
-      expect(tester.takeException(), isNull);
-      tester.view.resetViewInsets();
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue to Costs'));
-      await tester.pumpAndSettle();
-      final labor = inputField('Labor (₱)');
-      await tester.ensureVisible(labor);
-      await tester.enterText(labor, '300');
-      await tester.tap(find.text('Back'));
-      await tester.pumpAndSettle();
-      expect(tester.widget<TextFormField>(height).initialValue, '2');
-      expect(tester.widget<TextFormField>(panelWidth).initialValue, '3');
-      await tester.tap(find.text('Continue to Costs'));
-      await tester.pumpAndSettle();
-      expect(tester.widget<TextFormField>(labor).initialValue, '300');
-      expect(find.text('Save draft').hitTestable(), findsOneWidget);
-      await tester.runAsync(() async {
-        await tester.tap(find.text('Review quotation'));
-        await _renderUntil(tester, find.text('Quotation total'));
-      });
-      await tester.pumpAndSettle();
-      expect(find.text('Save quotation').hitTestable(), findsOneWidget);
-      expect(find.text('Panel 1 materials'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+        await tester.enterText(height, '2');
+        tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(panelWidth);
+        await tester.enterText(panelWidth, '3');
+        expect(tester.takeException(), isNull);
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Continue to Costs'));
+        await tester.pumpAndSettle();
+        final labor = inputField('Labor (₱)');
+        await tester.ensureVisible(labor);
+        await tester.enterText(labor, '300');
+        await tester.tap(find.text('Back'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextFormField>(height).initialValue, '2');
+        expect(tester.widget<TextFormField>(panelWidth).initialValue, '3');
+        await tester.tap(find.text('Continue to Costs'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextFormField>(labor).initialValue, '300');
+        expect(find.text('Save draft').hitTestable(), findsOneWidget);
+        await tester.runAsync(() async {
+          await tester.tap(find.text('Review quotation'));
+          await _renderUntil(tester, find.text('Quotation total'));
+        });
+        await tester.pumpAndSettle();
+        expect(find.text('Save quotation').hitTestable(), findsOneWidget);
+        expect(find.text('Panel 1 materials'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 
   testWidgets('Harbor Crumb shows all three amounts and revision PDF actions', (

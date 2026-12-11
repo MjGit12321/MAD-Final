@@ -106,6 +106,8 @@ class RecordLabel extends StatelessWidget {
             ? LabelTone.success
             : status == 'For revision'
             ? LabelTone.warning
+            : status == 'Revised'
+            ? LabelTone.steel
             : LabelTone.neutral,
       );
 
@@ -353,9 +355,11 @@ Widget select<T>(
   Map<T, String> choices,
   ValueChanged<T> onChanged, {
   String? errorText,
+  FocusNode? focusNode,
 }) => DropdownButtonFormField<T>(
   key: ValueKey((label, value)),
   initialValue: value,
+  focusNode: focusNode,
   isExpanded: true,
   itemHeight: null,
   decoration: InputDecoration(labelText: label, errorText: errorText),
@@ -384,9 +388,11 @@ class FieldSpec {
     this.numeric = false,
     this.email = false,
     this.phone = false,
+    this.validate,
   });
   final String label, initial;
   final bool numeric, email, phone;
+  final String? Function(String)? validate;
 }
 
 Future<T?> entryDialog<T>(
@@ -432,19 +438,41 @@ class _EntryDialogState<T> extends State<_EntryDialog<T>> {
       .toList();
   String? error;
   bool busy = false;
+  final fieldErrors = <int, String>{};
+  late final focus = List.generate(widget.fields.length, (_) => FocusNode());
 
   @override
   void dispose() {
     for (final value in values) {
       value.dispose();
     }
+    for (final node in focus) {
+      node.dispose();
+    }
     super.dispose();
   }
 
   Future<void> submit() async {
+    final errors = <int, String>{};
+    for (final (index, field) in widget.fields.indexed) {
+      if (field.validate?.call(values[index].text) case final message?) {
+        errors[index] = message;
+      }
+    }
+    if (errors.isNotEmpty) {
+      setState(() {
+        fieldErrors
+          ..clear()
+          ..addAll(errors);
+        error = null;
+      });
+      focus[errors.keys.first].requestFocus();
+      return;
+    }
     setState(() {
       busy = true;
       error = null;
+      fieldErrors.clear();
     });
     try {
       final result = await widget.commit(
@@ -479,8 +507,17 @@ class _EntryDialogState<T> extends State<_EntryDialog<T>> {
             padding: const EdgeInsets.only(bottom: 10),
             child: TextField(
               controller: values[i],
+              focusNode: focus[i],
               enabled: !busy,
-              decoration: InputDecoration(labelText: widget.fields[i].label),
+              decoration: InputDecoration(
+                labelText: widget.fields[i].label,
+                errorText: fieldErrors[i],
+              ),
+              onChanged: (_) {
+                if (fieldErrors.containsKey(i)) {
+                  setState(() => fieldErrors.remove(i));
+                }
+              },
               keyboardType: widget.fields[i].numeric
                   ? const TextInputType.numberWithOptions(decimal: true)
                   : widget.fields[i].email
@@ -511,7 +548,13 @@ class _EntryDialogState<T> extends State<_EntryDialog<T>> {
 }
 
 class CostSummary extends StatelessWidget {
-  const CostSummary(this.cost, {super.key, this.quotedAmount});
+  const CostSummary(
+    this.cost, {
+    super.key,
+    this.quotedAmount,
+    this.sample = false,
+  });
+  final bool sample;
   final RecordRow cost;
   final int? quotedAmount;
 
@@ -579,6 +622,11 @@ class CostSummary extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         TotalPanel('Quotation total', amount),
+        if (cost['joinsStock'] == true)
+          const RecordLabel(
+            'Confirm stock joins for lengths above 6 m with the workshop.',
+            tone: LabelTone.warning,
+          ),
         if (prices.length > 1) ...[
           heading(context, 'Quotation prices by panel'),
           for (final (index, price) in prices.indexed)
@@ -610,46 +658,48 @@ class CostSummary extends StatelessWidget {
           ),
         ],
         heading(context, 'Material breakdown'),
-        for (final section in materialGroups.entries) ...[
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Semantics(
-              header: true,
-              child: Text(
-                section.key,
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ),
-          ),
-          for (final line in section.value) ...[
-            Text(input(line, 'name')),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  '${quantity(line['qty'] as int)} ${line['unit']} × ${peso(line['price'] as int)}',
-                  style: TextStyle(
-                    color: SteelPalette.of(context).secondary,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
+        for (final section in materialGroups.entries)
+          ExpansionTile(
+            key: PageStorageKey(section.key),
+            tilePadding: EdgeInsets.zero,
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            title: Text(section.key),
+            subtitle: Text('${section.value.length} items'),
+            children: [
+              for (final line in section.value) ...[
+                Text(input(line, 'name')),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${quantity(line['qty'] as int)} ${line['unit']} × ${peso(line['price'] as int)}',
+                      style: TextStyle(
+                        color: SteelPalette.of(context).secondary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    if (line['temporary'] == true)
+                      RecordLabel(
+                        sample ? 'Sample price' : 'Unverified price',
+                        tone: LabelTone.warning,
+                      ),
+                    if (line['extra'] == true &&
+                        (line['panel'] as int? ?? 0) > 0)
+                      const RecordLabel('Extra material'),
+                  ],
                 ),
-                if (line['temporary'] == true)
-                  const RecordLabel('Sample price', tone: LabelTone.warning),
-                if (line['extra'] == true && (line['panel'] as int? ?? 0) > 0)
-                  const RecordLabel('Extra material'),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Amount(line['total'] as int),
+                ),
+                if (line['bars'] != null) stockPlan(line),
+                const Divider(),
               ],
-            ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: Amount(line['total'] as int),
-            ),
-            if (line['bars'] != null) stockPlan(line),
-            const Divider(),
-          ],
-        ],
+            ],
+          ),
       ],
     );
   }

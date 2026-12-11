@@ -143,7 +143,8 @@ class _WorkspaceState extends State<Workspace> {
       customers = [],
       materials = [],
       quotes = [],
-      drafts = [];
+      drafts = [],
+      convertedDrafts = [];
   int tab = 0;
   int? projectFilter;
   String search = '';
@@ -163,6 +164,7 @@ class _WorkspaceState extends State<Workspace> {
       store.materials(),
       store.quotations(),
       store.drafts(),
+      store.drafts(converted: true),
     ]);
     if (!mounted) return;
     setState(() {
@@ -171,6 +173,7 @@ class _WorkspaceState extends State<Workspace> {
       materials = data[2];
       quotes = data[3];
       drafts = data[4];
+      convertedDrafts = data[5];
     });
   }
 
@@ -237,7 +240,12 @@ class _WorkspaceState extends State<Workspace> {
       row == null ? 'Add customer' : 'Edit customer',
       [
         FieldSpec('Customer name', initial: input(previous, 'name')),
-        FieldSpec('Phone', phone: true, initial: input(previous, 'phone')),
+        FieldSpec(
+          'Phone',
+          phone: true,
+          initial: input(previous, 'phone'),
+          validate: customerPhoneError,
+        ),
         FieldSpec(
           'Email (optional)',
           email: true,
@@ -315,17 +323,28 @@ class _WorkspaceState extends State<Workspace> {
 
   Future<void> material([RecordRow? row]) async {
     final existing = row != null;
+    final needsVerification =
+        existing && !widget.sample && row['temporary'] == 1;
     final result = await entryDialog<bool>(
       context,
-      existing ? 'Update price' : 'Add material',
+      needsVerification
+          ? 'Confirm work price'
+          : existing
+          ? 'Update price'
+          : 'Add material',
       existing
           ? [
               FieldSpec(
                 'Unit price (₱)',
-                initial: row['price'] == null
+                initial: needsVerification || row['price'] == null
                     ? ''
                     : ((row['price'] as int) / 100).toStringAsFixed(2),
                 numeric: true,
+                validate: needsVerification
+                    ? (value) => value.trim().isEmpty
+                          ? 'Enter the approved unit price.'
+                          : null
+                    : null,
               ),
             ]
           : const [
@@ -350,8 +369,13 @@ class _WorkspaceState extends State<Workspace> {
         return true;
       },
       header: Text(
-        existing ? input(row, 'name') : 'For stock material, enter a length and use pc as the unit. Enter the price of one full stock piece.',
+        needsVerification
+            ? 'Enter the workshop-approved unit price for ${input(row, 'name')}.'
+            : existing
+            ? input(row, 'name')
+            : 'For 6 m stock, use pc as the unit and enter the price of one full stock piece.',
       ),
+      action: needsVerification ? 'Confirm price' : 'Save',
     );
     if (result == true && mounted) await reload();
   }
@@ -582,7 +606,14 @@ class _WorkspaceState extends State<Workspace> {
     icon: Icons.folder_outlined,
     title: input(row, 'name'),
     subtitle: input(row, 'customer'),
-    details: projectContact(row),
+    details: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (projectActivity(row['id']) case final activity?)
+          Text('Last activity · ${dateLabel(activity)}'),
+        projectContact(row),
+      ],
+    ),
     trailing: PopupMenuButton<String>(
       tooltip: 'Project actions',
       onSelected: (action) {
@@ -603,6 +634,18 @@ class _WorkspaceState extends State<Workspace> {
     ),
     onTap: () => go(2, project: row['id'] as int),
   );
+
+  String? projectActivity(Object? projectId) {
+    String? latest;
+    for (final record in [...quotes, ...drafts, ...convertedDrafts]) {
+      if (record['project_id'] != projectId) continue;
+      final date = input(record, 'updated');
+      if (date.isNotEmpty && (latest == null || date.compareTo(latest) > 0)) {
+        latest = date;
+      }
+    }
+    return latest;
+  }
 
   Widget projectContact(RecordRow row) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -675,6 +718,13 @@ class _WorkspaceState extends State<Workspace> {
           (projectFilter == null || row['project_id'] == projectFilter) &&
           matches(row, ['name', 'project_name']),
     );
+    final archived = convertedDrafts
+        .where(
+          (row) =>
+              (projectFilter == null || row['project_id'] == projectFilter) &&
+              matches(row, ['name', 'project_name']),
+        )
+        .toList();
     final visibleQuotes = quotes.where(
       (row) =>
           (projectFilter == null || row['project_id'] == projectFilter) &&
@@ -716,13 +766,35 @@ class _WorkspaceState extends State<Workspace> {
       heading(context, 'Saved quotations'),
       if (visibleQuotes.isEmpty) card(const Text('No matching quotations.')),
       ...visibleQuotes.map(quoteTile),
+      if (archived.isNotEmpty) ...[
+        heading(context, 'Converted draft history'),
+        for (final row in archived)
+          RecordCard(
+            icon: Icons.history,
+            title: input(row, 'name'),
+            subtitle: "${row['project_name']} · Read-only history",
+            onTap: () => showDraftHistory(context, store, row['id'] as int),
+            trailing: IconButton(
+              tooltip: 'Open issued quotation',
+              icon: const Icon(Icons.description_outlined),
+              onPressed: () => openQuote(
+                quotes.firstWhere(
+                  (quote) => quote['id'] == row['converted_quote_id'],
+                ),
+              ),
+            ),
+          ),
+      ],
     ];
   }
 
   List<Widget> catalog() {
-    final visible = materials.where(
-      (row) => matches(row, ['name', 'code', 'category', 'unit']),
-    );
+    final grouped = <String, List<RecordRow>>{};
+    for (final row in materials) {
+      if (matches(row, ['name', 'code', 'category', 'unit'])) {
+        (grouped[input(row, 'category')] ??= []).add(row);
+      }
+    }
     return [
       Align(
         alignment: Alignment.centerLeft,
@@ -733,31 +805,42 @@ class _WorkspaceState extends State<Workspace> {
         ),
       ),
       heading(context, 'Material catalog'),
-      if (visible.isEmpty) card(const Text('No matching materials.')),
-      for (final row in visible)
-        RecordCard(
-          icon: Icons.inventory_2_outlined,
-          title: input(row, 'name'),
-          subtitle: '${row['code']} · per ${row['unit']}',
-          details: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (stockLength(row) case final length?)
-                Text('${quantity(length)} m per stock piece'),
-              if (row['price'] == null)
-                const RecordLabel('Missing price', tone: LabelTone.warning)
-              else ...[
-                if (row['temporary'] == 1)
-                  const RecordLabel('Sample price', tone: LabelTone.warning),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: AmountTag(row['price'] as int),
-                ),
+      if (grouped.isEmpty) card(const Text('No matching materials.')),
+      for (final group in grouped.entries) ...[
+        heading(context, group.key),
+        for (final row in group.value)
+          RecordCard(
+            icon: Icons.inventory_2_outlined,
+            title: input(row, 'name'),
+            subtitle: '${row['code']} · per ${row['unit']}',
+            details: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (stockLength(row) case final length?)
+                  Text('${quantity(length)} m per stock piece'),
+                if (row['price'] == null)
+                  const RecordLabel('Missing price', tone: LabelTone.warning)
+                else ...[
+                  if (row['temporary'] == 1)
+                    RecordLabel(
+                      widget.sample ? 'Sample price' : 'Unverified price',
+                      tone: LabelTone.warning,
+                    )
+                  else if (!widget.sample)
+                    const RecordLabel(
+                      'Confirmed price',
+                      tone: LabelTone.success,
+                    ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: AmountTag(row['price'] as int),
+                  ),
+                ],
               ],
-            ],
+            ),
+            onTap: () => material(row),
           ),
-          onTap: () => material(row),
-        ),
+      ],
     ];
   }
 
@@ -779,7 +862,13 @@ class _WorkspaceState extends State<Workspace> {
         }
       },
     ),
-    heading(context, 'Workspace'),
+    heading(context, 'Operations'),
+    ListTile(
+      leading: const Icon(Icons.storage_outlined),
+      title: const Text('Reload database'),
+      onTap: () => setState(() => loading = reload()),
+    ),
+    heading(context, 'Sample and testing'),
     card(
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -790,11 +879,11 @@ class _WorkspaceState extends State<Workspace> {
           ),
           const SizedBox(height: 6),
           const Text(
-            'Each workspace stores its records separately. Both catalogs include fictional sample prices you can replace in Materials.',
+            'The sample workspace uses fictional prices and keeps records separately from Work records.',
           ),
           const SizedBox(height: 10),
           OutlinedButton(
-            onPressed: widget.onSwitch,
+            onPressed: confirmWorkspaceSwitch,
             child: Text(
               widget.sample
                   ? 'Return to work records'
@@ -804,14 +893,33 @@ class _WorkspaceState extends State<Workspace> {
         ],
       ),
     ),
-    ListTile(
-      leading: const Icon(Icons.storage_outlined),
-      title: const Text('Reload database'),
-      onTap: () {
-        setState(() => loading = reload());
-      },
-    ),
   ];
+
+  Future<void> confirmWorkspaceSwitch() async {
+    final label = widget.sample
+        ? 'Return to work records'
+        : 'Open sample workspace';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(label),
+        content: const Text(
+          'The two workspaces keep separate records and prices.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Switch workspace'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) widget.onSwitch();
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(

@@ -6,7 +6,13 @@ import 'package:sqflite/sqflite.dart';
 import 'costing.dart';
 import 'stock.dart';
 
-const statuses = ['Awaiting feedback', 'Approved', 'For revision'];
+const revisedStatus = 'Revised';
+const statuses = [
+  'Awaiting feedback',
+  'Approved',
+  'For revision',
+  revisedStatus,
+];
 const categories = [
   'BARS',
   'SLATS',
@@ -19,8 +25,35 @@ const categories = [
 String now() => DateTime.now().toUtc().toIso8601String();
 const harborCrumbProject = 'Harbor Crumb Storefront';
 const legacyRuleVersion = 'roll-up-v9';
-const reportRuleVersion = 'roll-up-v13-report';
 const benchmarkRuleVersion = 'harbor-crumb-full-width-benchmark';
+const currentRuleVersion = 'roll-up-mobile-2026-12-11';
+const confirmedWorkshopPrices = {
+  'FOOTBOLT': 4500,
+  'GUIDE-8FT': 24400,
+  'CENTER-GUIDE-8FT': 48800,
+  'SPRING-A': 40800,
+  'SPRING-E': 40800,
+  'SPRING-I': 40800,
+  'BARS-SQUARE-05': 14000,
+  'BARREL-PIPE-S20': 66000,
+  'ROLLER': 4200,
+  'SIDE-PLATE-13': 28400,
+  'SIDE-PLATE-14': 28400,
+  'CENTER-PLATE-13': 28400,
+  'CENTER-PLATE-14': 28400,
+};
+String? customerPhoneError(String raw) {
+  final phone = raw.trim();
+  final digits = phone.replaceAll(RegExp(r'\D'), '').length;
+  if (phone.isEmpty) return 'Enter a phone number.';
+  if (!RegExp(r'^\+?[0-9 ()-]+$').hasMatch(phone) ||
+      digits < 7 ||
+      digits > 15) {
+    return 'Enter a valid phone number with 7–15 digits.';
+  }
+  return null;
+}
+
 RecordRow decode(Object? value) => jsonDecode(value as String) as RecordRow;
 RecordRow copy(RecordRow value) => decode(jsonEncode(value));
 
@@ -35,14 +68,14 @@ class SteelStore {
     DatabaseFactory? factory,
   }) async {
     final backend = factory ?? databaseFactory;
-    final sampleCatalog = referenceCatalog(true);
+    final initialCatalog = referenceCatalog(sample);
     final db = await backend.openDatabase(
       path.join(
         directory ?? await backend.getDatabasesPath(),
         sample ? 'joss-steel-sample.sqlite' : 'joss-steel.sqlite',
       ),
       options: OpenDatabaseOptions(
-        version: 4,
+        version: 5,
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
         onUpgrade: (db, oldVersion, _) async {
           if (oldVersion < 2) {
@@ -84,17 +117,19 @@ class SteelStore {
               );
             }
           }
-          if (oldVersion < 4 && !sample) {
-            for (final material in sampleCatalog) {
-              await db.update(
-                'materials',
-                {
-                  'price': material['price'],
-                  'temporary': material['temporary'],
-                },
-                where: 'code = ? AND price IS NULL',
-                whereArgs: [material['code']],
-              );
+          if (oldVersion < 5) {
+            await db.execute(
+              'ALTER TABLE drafts ADD COLUMN converted_quote_id INTEGER REFERENCES quotations(id)',
+            );
+            if (!sample) {
+              for (final entry in confirmedWorkshopPrices.entries) {
+                await db.update(
+                  'materials',
+                  {'price': entry.value, 'temporary': 0},
+                  where: 'code = ? AND (price IS NULL OR temporary = 1)',
+                  whereArgs: [entry.key],
+                );
+              }
             }
           }
         },
@@ -102,7 +137,7 @@ class SteelStore {
           for (final sql in _schema) {
             await db.execute(sql);
           }
-          for (final row in sampleCatalog) {
+          for (final row in initialCatalog) {
             await db.insert('materials', row);
           }
           if (sample) await _seedSample(db);
@@ -119,9 +154,10 @@ class SteelStore {
   Future<List<RecordRow>> projects() => db.rawQuery(
     'SELECT p.*, c.name AS customer, c.email, c.phone FROM projects p JOIN customers c ON c.id = p.customer_id ORDER BY p.name COLLATE NOCASE',
   );
-  Future<List<RecordRow>> drafts() => db.rawQuery(
-    'SELECT d.*, p.name AS project_name FROM drafts d JOIN projects p ON p.id = d.project_id ORDER BY d.updated DESC',
-  );
+  Future<List<RecordRow>> drafts({bool converted = false}) => db.rawQuery('''
+    SELECT d.*, p.name AS project_name FROM drafts d JOIN projects p ON p.id = d.project_id
+    WHERE d.converted_quote_id IS ${converted ? 'NOT NULL' : 'NULL'} ORDER BY d.updated DESC
+  ''');
   Future<List<RecordRow>> quotations() => db.rawQuery('''
     SELECT q.*, p.id AS project_id, p.name AS project_name, p.company, p.address,
       c.name AS customer, c.email, c.phone, e.inputs, e.cost, e.rule_version,
@@ -152,11 +188,8 @@ class SteelStore {
             !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email))) {
       throw const RuleError('Enter a valid email address.');
     }
-    if (phone.isNotEmpty &&
-        (!RegExp(r'^\+?[0-9 ()-]+$').hasMatch(phone) ||
-            phone.replaceAll(RegExp(r'\D'), '').length < 7 ||
-            phone.replaceAll(RegExp(r'\D'), '').length > 15)) {
-      throw const RuleError('Enter a valid phone number (7–15 digits).');
+    if (customerPhoneError(phone) case final message?) {
+      throw RuleError(message);
     }
     return {'name': name, 'email': email, 'phone': phone};
   }
@@ -277,7 +310,7 @@ class SteelStore {
     unit = requiredText(unit, 'a unit', 16);
     final length = stockLengthMetres.trim().isEmpty
         ? null
-        : scaled(stockLengthMetres, 3, 100, 100000, 'stock length');
+        : scaled(stockLengthMetres, 3, 6000, 6000, 'stock length (6 m)');
     if (length != null && unit.toLowerCase() != 'pc') {
       throw const RuleError(
         'Use pc as the unit for materials sold by stock length.',
@@ -357,7 +390,7 @@ class SteelStore {
         final changed = await tx.update(
           'drafts',
           row,
-          where: 'id = ? AND project_id = ? AND version = ?',
+          where: 'id = ? AND project_id = ? AND version = ? AND converted_quote_id IS NULL',
           whereArgs: [id, project, loaded['version']],
         );
         if (changed != 1) {
@@ -413,6 +446,7 @@ class SteelStore {
     return db.transaction((tx) async {
       final project = draft['project'] as int;
       final (cost, _) = await _priceQuotation(tx, draft);
+      _verifyIssuePrices(cost);
       if (jsonEncode(preview) != jsonEncode(cost)) {
         throw const RuleError(
           'Catalog prices changed. Review the new amounts before saving.',
@@ -427,7 +461,7 @@ class SteelStore {
         'created': timestamp,
         'rule_version': cost['fullWidthCurtain'] == true
             ? benchmarkRuleVersion
-            : reportRuleVersion,
+            : currentRuleVersion,
         'document': jsonEncode(await _projectDocument(tx, project)),
       });
       final int id;
@@ -473,12 +507,13 @@ class SteelStore {
         );
       }
       if (fromDraft != null) {
-        final deleted = await tx.delete(
+        final converted = await tx.update(
           'drafts',
-          where: 'id = ? AND project_id = ? AND version = ?',
+          {'converted_quote_id': id},
+          where: 'id = ? AND project_id = ? AND version = ? AND converted_quote_id IS NULL',
           whereArgs: [fromDraft['id'], project, fromDraft['version']],
         );
-        if (deleted != 1) {
+        if (converted != 1) {
           throw const RuleError(
             'This draft changed. Reopen it before converting it.',
           );
@@ -488,7 +523,24 @@ class SteelStore {
     });
   }
 
+  Set<String> unverifiedWorkPrices(RecordRow cost) => _sample
+      ? {}
+      : rows(cost['lines'])
+            .where((row) => row['temporary'] == true)
+            .map((row) => input(row, 'code'))
+            .toSet();
+
+  void _verifyIssuePrices(RecordRow cost) {
+    final unverified = unverifiedWorkPrices(cost);
+    if (unverified.isNotEmpty) {
+      throw RuleError(
+        'Confirm the prices for ${unverified.join(', ')} in Materials before issuing.',
+      );
+    }
+  }
+
   int previewDiscount(RecordRow quote, String value, String reason) {
+    if (quote['cost'] != null) _verifyIssuePrices(decode(quote['cost']));
     requiredText(reason, 'a revision reason', 250);
     final discount = cents(value, 'discount');
     final current = quote['current'] as int;
@@ -501,15 +553,22 @@ class SteelStore {
   }
 
   Future<void> discount(RecordRow quote, String value, String reason) =>
-      db.transaction(
-        (tx) => _revision(
+      db.transaction((tx) async {
+        final saved = (await tx.query(
+          'estimates',
+          columns: ['cost'],
+          where: 'id = ?',
+          whereArgs: [quote['estimate_id']],
+        )).single;
+        _verifyIssuePrices(decode(saved['cost']));
+        await _revision(
           tx,
           quote,
           previewDiscount(quote, value, reason),
           reason.trim(),
           'Discount',
-        ),
-      );
+        );
+      });
 
   static Future<void> _revision(
     DatabaseExecutor tx,
@@ -525,7 +584,8 @@ class SteelStore {
       ...updates,
       'current': amount,
       'revision': revision,
-      'status': statuses.first,
+      'status': revisedStatus,
+      'remarks': revisedStatus,
       'updated': timestamp,
     });
     await tx.insert('revisions', {
@@ -542,7 +602,9 @@ class SteelStore {
   }
 
   Future<void> feedback(RecordRow quote, String status, String remarks) {
-    if (!statuses.contains(status) || remarks.trim().length > 250) {
+    if (!statuses.contains(status) ||
+        status == revisedStatus ||
+        remarks.trim().length > 250) {
       throw const RuleError(
         'Select a status and use at most 250 characters for remarks.',
       );
@@ -633,7 +695,7 @@ final _schema = [
   'CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL)',
   "CREATE TABLE projects (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), name TEXT NOT NULL, company TEXT NOT NULL, address TEXT NOT NULL, next_quote INTEGER NOT NULL DEFAULT 0)",
   'CREATE TABLE materials (code TEXT PRIMARY KEY, category TEXT NOT NULL, name TEXT NOT NULL, unit TEXT NOT NULL, price INTEGER CHECK(price >= 0), temporary INTEGER NOT NULL DEFAULT 0, $_stockLengthColumn, UNIQUE(category, name COLLATE NOCASE))',
-  'CREATE TABLE drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL, inputs TEXT NOT NULL, version INTEGER NOT NULL, updated TEXT NOT NULL)',
+  'CREATE TABLE drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id), name TEXT NOT NULL, inputs TEXT NOT NULL, version INTEGER NOT NULL, updated TEXT NOT NULL, converted_quote_id INTEGER REFERENCES quotations(id))',
   'CREATE TABLE draft_versions (draft_id INTEGER NOT NULL REFERENCES drafts(id) ON DELETE CASCADE, number INTEGER NOT NULL, inputs TEXT NOT NULL, created TEXT NOT NULL, PRIMARY KEY(draft_id, number))',
   'CREATE TABLE estimates (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id), inputs TEXT NOT NULL, cost TEXT NOT NULL, created TEXT NOT NULL, rule_version TEXT NOT NULL, document TEXT)',
   "CREATE TABLE quotations (id INTEGER PRIMARY KEY, estimate_id INTEGER NOT NULL UNIQUE REFERENCES estimates(id), original_estimate_id INTEGER NOT NULL UNIQUE REFERENCES estimates(id), name TEXT NOT NULL, number INTEGER NOT NULL, original INTEGER NOT NULL CHECK(original >= 0), current INTEGER NOT NULL CHECK(current >= 0), revision INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Awaiting feedback', remarks TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL)",
@@ -667,7 +729,9 @@ List<RecordRow> referenceCatalog(bool sample) {
     'category': category,
     'name': name,
     'unit': unit,
-    'price': sample ? (bakeryRates[code] ?? demo) * 100 : null,
+    'price': sample
+        ? (bakeryRates[code] ?? demo) * 100
+        : confirmedWorkshopPrices[code],
     'temporary': sample ? 1 : 0,
     'stock_length_mm': standardStockLengths[code],
   };

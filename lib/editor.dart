@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'costing.dart';
@@ -30,6 +32,10 @@ enum _EditorStep { door, costs, review }
 
 class _QuoteEditorState extends State<QuoteEditor> {
   late RecordRow form;
+  late String savedInputs;
+  int activePanel = 0;
+  bool exitPending = false;
+  final invalidFocus = FocusNode();
   late List<RecordRow> catalog = widget.catalog;
   RecordRow? preview;
   String? error;
@@ -44,6 +50,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
   @override
   void dispose() {
     scroll.dispose();
+    invalidFocus.dispose();
     super.dispose();
   }
 
@@ -60,12 +67,22 @@ class _QuoteEditorState extends State<QuoteEditor> {
     setState(() {
       step = location;
       error = null;
+      final panel = panels.indexWhere(
+        (panel) =>
+            identical(panel, row) ||
+            identical(panel['cuts'], row) ||
+            identical(panel['cutCounts'], row),
+      );
+      if (panel >= 0) activePanel = panel;
       invalidField = (row, key);
       fieldError = message;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final target = firstInvalidField.currentContext;
-      if (target != null) Scrollable.ensureVisible(target, alignment: .15);
+      if (target != null) {
+        Scrollable.ensureVisible(target, alignment: .15);
+        invalidFocus.requestFocus();
+      }
     });
   }
 
@@ -96,6 +113,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
         if (automaticSpring(panel) != null) panel['spring'] = '';
         panel['cuts'] = <String, Object?>{};
       }
+      panel.putIfAbsent('cutCounts', () => <String, Object?>{});
     }
     for (final extra in extras) {
       extra.putIfAbsent('panel', () => 0);
@@ -105,7 +123,40 @@ class _QuoteEditorState extends State<QuoteEditor> {
           (decode(quote['cost'])['total'] as int) - (quote['current'] as int);
       form['discount'] = (retained / 100).toStringAsFixed(2);
     }
+    savedInputs = jsonEncode(form);
   }
+
+  Future<bool> confirmDiscard() async {
+    if (jsonEncode(form) == savedInputs) return true;
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Discard unsaved changes?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Keep editing'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Discard changes'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> leaveEditor() async {
+    if (busy || exitPending) return;
+    exitPending = true;
+    final discard = await confirmDiscard();
+    if (mounted && discard) Navigator.pop(context);
+    exitPending = false;
+  }
+
+  Set<String> get unverified =>
+      preview == null ? {} : widget.store.unverifiedWorkPrices(preview!);
 
   Widget field(
     RecordRow row,
@@ -122,6 +173,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
         if (errorFor(row, key) != null)
           SizedBox(key: firstInvalidField, height: 1),
         TextFormField(
+          focusNode: invalidField == (row, key) ? invalidFocus : null,
           initialValue: input(row, key),
           decoration: InputDecoration(
             labelText: label,
@@ -161,6 +213,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
             if (errorFor(row, key) != null) fieldError = null;
           }),
           errorText: errorFor(row, key),
+          focusNode: invalidField == (row, key) ? invalidFocus : null,
         ),
       ],
     ),
@@ -278,13 +331,14 @@ class _QuoteEditorState extends State<QuoteEditor> {
     final value = input(values, key);
     final spring = springs[springCode];
     final cuts = panel['cuts'] as RecordRow;
+    final counts = panel['cutCounts'] as RecordRow;
     final isStock = key == 'BARREL-PIPE-S20' || key == 'BARS-SQUARE-05';
     final specification = switch (key) {
       'CURTAIN' || 'COVER' => "${panel['thickness']} mm · ${panel['color']}",
       'SIDE-PLATE' => "${form['plate']} in",
       'SPRING' => spring,
-      'BARREL-PIPE-S20' => '1 cut · ${stockCutLabel(cuts, key)}',
-      'BARS-SQUARE-05' => '2 cuts · ${stockCutLabel(cuts, key)} each',
+      'BARREL-PIPE-S20' || 'BARS-SQUARE-05' =>
+        '${input(counts, key).isEmpty ? (key == 'BARREL-PIPE-S20' ? '1' : '2') : counts[key]} required · ${stockCutLabel(cuts, key)} per cut',
       _ => null,
     };
     final status = switch (value) {
@@ -293,8 +347,11 @@ class _QuoteEditorState extends State<QuoteEditor> {
       '' => 'Included · automatic quantity',
       _ => 'Included · quantity override: $value',
     };
+    final invalidCut =
+        invalidField == (cuts, key) || invalidField == (counts, key);
     return ExpansionTile(
-      key: ValueKey(key),
+      key: ValueKey((key, invalidCut)),
+      initiallyExpanded: invalidCut,
       tilePadding: EdgeInsets.zero,
       title: Text(label, style: Theme.of(context).textTheme.titleMedium),
       subtitle: Text(
@@ -310,13 +367,41 @@ class _QuoteEditorState extends State<QuoteEditor> {
             'Cut length per piece (m)',
             changed: () => setState(() {}),
           ),
-        adjustment(
-          values,
-          key,
-          label,
-          live: true,
-          quantityLabel: isStock ? 'Reserved stock pieces (optional)' : null,
-        ),
+        if (isStock) ...[
+          if (value != 'omit')
+            field(
+              counts,
+              key,
+              'Required cut count (optional)',
+              changed: () => setState(() {}),
+            ),
+          if (value.isNotEmpty && value != 'omit')
+            field(
+              values,
+              key,
+              'Previous reserved stock pieces',
+              changed: () => setState(() {}),
+            ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => setState(() {
+                if (value == 'omit') {
+                  values.remove(key);
+                } else {
+                  values[key] = 'omit';
+                }
+              }),
+              icon: Icon(
+                value == 'omit'
+                    ? Icons.add_circle_outline
+                    : Icons.remove_circle_outline,
+              ),
+              label: Text(value == 'omit' ? 'Include $label' : 'Omit $label'),
+            ),
+          ),
+        ] else
+          adjustment(values, key, label, live: true),
       ],
     );
   }
@@ -380,7 +465,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
         ),
         child: FractionallySizedBox(
           heightFactor: .80,
-          child: _ExtraPicker(catalog),
+          child: _ExtraPicker(catalog, sample: widget.sample),
         ),
       ),
     );
@@ -415,6 +500,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
 
   bool validDoor() {
     var combinedWidth = 0;
+    var tallest = 0;
     for (final (index, row) in panels.indexed) {
       final dimensions = <int>[];
       for (final key in ['height', 'width']) {
@@ -426,6 +512,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
         }
       }
       combinedWidth += dimensions[1];
+      if (dimensions[0] > tallest) tallest = dimensions[0];
       if (combinedWidth > 100000) {
         showFieldError(
           row,
@@ -436,6 +523,25 @@ class _QuoteEditorState extends State<QuoteEditor> {
         return false;
       }
       final adjustments = row['adjust'] as RecordRow;
+      for (final code in ['BARREL-PIPE-S20', 'BARS-SQUARE-05']) {
+        if (adjustments[code] == 'omit') continue;
+        final cuts = row['cuts'] as RecordRow;
+        final counts = row['cutCounts'] as RecordRow;
+        for (final values in [cuts, counts]) {
+          final raw = input(values, code).trim();
+          if (raw.isEmpty) continue;
+          try {
+            if (identical(values, cuts)) {
+              stockCutLength(raw, 6000);
+            } else {
+              wholeCount(raw, '${partNames[code]} cuts');
+            }
+          } on RuleError catch (failure) {
+            showFieldError(values, code, failure.message, _EditorStep.door);
+            return false;
+          }
+        }
+      }
       if (lookupSpring(dimensions[0], dimensions[1]) == null &&
           !springs.containsKey(input(row, 'spring')) &&
           (adjustments['SPRING'] != 'omit' ||
@@ -458,6 +564,19 @@ class _QuoteEditorState extends State<QuoteEditor> {
             'Enter a whole slat count from 1 to 200,000.',
             _EditorStep.door,
           );
+          return false;
+        }
+      }
+    }
+    if (panels.length > 1) {
+      for (final (key, value) in [
+        ('openingWidth', combinedWidth),
+        ('openingHeight', tallest),
+      ]) {
+        try {
+          validateOpening(form, key, value);
+        } on RuleError catch (failure) {
+          showFieldError(form, key, failure.message, _EditorStep.door);
           return false;
         }
       }
@@ -494,11 +613,33 @@ class _QuoteEditorState extends State<QuoteEditor> {
         );
         return;
       }
+      final material = catalog
+          .where((row) => row['code'] == extra['code'])
+          .firstOrNull;
+      final stock = material == null ? null : stockLength(material);
       try {
-        scaled(input(extra, 'qty'), 3, 1, 10000000, 'extra quantity');
+        if (stock == null) {
+          scaled(input(extra, 'qty'), 3, 1, 10000000, 'extra quantity');
+        } else {
+          wholeCount(input(extra, 'qty').trim(), 'stock pieces or cuts');
+        }
       } on RuleError catch (failure) {
         showFieldError(extra, 'qty', failure.message, _EditorStep.costs);
         return;
+      }
+      final cut = input(extra, 'cutLength').trim();
+      if (stock != null && cut.isNotEmpty) {
+        try {
+          stockCutLength(cut, stock);
+        } on RuleError catch (failure) {
+          showFieldError(
+            extra,
+            'cutLength',
+            failure.message,
+            _EditorStep.costs,
+          );
+          return;
+        }
       }
     }
     await run(() async {
@@ -542,102 +683,8 @@ class _QuoteEditorState extends State<QuoteEditor> {
     if (id != null && mounted) Navigator.pop(context, id);
   }
 
-  Future<void> compare() async {
-    try {
-      final entries = await widget.store.draftHistory(
-        widget.draft!['id'] as int,
-      );
-      if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          scrollable: true,
-          title: const Text('Draft version history'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var i = 0; i < entries.length; i++)
-                ListTile(
-                  title: Text('Version ${entries[i]['number']}'),
-                  subtitle: Text(input(entries[i], 'created')),
-                  onTap: () {
-                    final version = decode(entries[i]['inputs']);
-                    final current = decode(entries.first['inputs']);
-                    showDialog<void>(
-                      context: context,
-                      builder: (context) => AlertDialog(
-                        scrollable: true,
-                        title: Text(
-                          'Current vs. version ${entries[i]['number']}',
-                        ),
-                        content: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('Current saved draft'),
-                            ...describe(current),
-                            const Divider(),
-                            const Text('Selected version'),
-                            ...describe(version),
-                          ],
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: const Text('Close'),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Close'),
-            ),
-          ],
-        ),
-      );
-    } catch (failure) {
-      if (mounted) notify(context, failureMessage(failure));
-    }
-  }
-
-  Iterable<Widget> describe(RecordRow draft) sync* {
-    for (final (index, panel) in rows(draft['panels']).indexed) {
-      yield Text(
-        'Panel ${index + 1} · ${panel['width']} m wide × ${panel['height']} m high · ${panel['thickness']} mm ${panel['color']}',
-      );
-      yield Text(
-        'Slat count: ${input(panel, 'slats').isEmpty ? 'automatic' : panel['slats']} · Spring: ${input(panel, 'spring').isEmpty ? 'automatic' : panel['spring']}',
-      );
-      for (final item in (panel['adjust'] as RecordRow).entries) {
-        yield Text('${partNames[item.key]}: ${item.value}');
-      }
-      for (final item in ((panel['cuts'] as RecordRow?) ?? {}).entries) {
-        if (item.value != '') {
-          yield Text('${partNames[item.key]} cut · ${item.value} m');
-        }
-      }
-    }
-    yield Text(
-      'Side plates: ${draft['plate']} in · Labor: ${draft['labor']} · Expenses: ${draft['expenses']} · Markup: ${draft['markup']}% · Discount: ${draft['discount']}',
-    );
-    for (final item in rows(draft['extras'])) {
-      final panel = item['panel'] as int? ?? 0;
-      final cut = input(item, 'cutLength');
-      yield Text(
-        "${panel == 0 ? 'Shared' : 'Panel $panel'} · ${item['code']} × ${item['qty']}"
-        "${cut.isEmpty ? '' : ' · $cut m cuts'}",
-      );
-    }
-    for (final item in (draft['shared'] as RecordRow).entries) {
-      yield Text('${item.key}: ${item.value}');
-    }
-  }
+  Future<void> compare() =>
+      showDraftHistory(context, widget.store, widget.draft!['id'] as int);
 
   List<Widget> doorSetup(bool editing) => [
     if (widget.draft == null && !editing)
@@ -648,12 +695,21 @@ class _QuoteEditorState extends State<QuoteEditor> {
           for (final row in widget.projects)
             row['id'] as int: '${row['name']} · ${row['customer']}',
         },
-        (value) => setState(() {
-          form = newDraft(value);
-          generation++;
-          error = null;
-          invalidField = null;
-        }),
+        (value) async {
+          if (value == form['project']) return;
+          final discard = await confirmDiscard();
+          if (!mounted) return;
+          setState(() {
+            if (discard) {
+              form = newDraft(value);
+              savedInputs = jsonEncode(form);
+              activePanel = 0;
+            }
+            generation++;
+            error = null;
+            invalidField = null;
+          });
+        },
       ),
     const SizedBox(height: 8),
     if (!editing)
@@ -668,6 +724,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
           for (var i = panels.length; i < value; i++) newPanel(),
         ];
         if (value != 1) form.remove('harborBenchmark');
+        if (activePanel >= value) activePanel = value - 1;
         (form['shared'] as RecordRow).removeWhere(
           (key, _) => (int.tryParse(key.split('-').last) ?? 0) >= value,
         );
@@ -693,9 +750,80 @@ class _QuoteEditorState extends State<QuoteEditor> {
       13: '13 in · 8 cover slats',
       14: '14 in · 9 cover slats',
     }),
-    for (final (i, row) in panels.indexed) panel(row, i),
+    if (panels.length == 1)
+      panel(panels.single, 0)
+    else ...[
+      openingFields(),
+      for (final (i, row) in panels.indexed) ...[
+        panelSummary(row, i),
+        if (i == activePanel) panel(row, i),
+      ],
+    ],
     if (panels.length > 1) sharedMaterials(),
   ];
+
+  (int, int)? panelDimensions(RecordRow row) {
+    try {
+      return (
+        scaled(input(row, 'width'), 3, 100, 100000, 'width'),
+        scaled(input(row, 'height'), 3, 100, 100000, 'height'),
+      );
+    } on RuleError {
+      return null;
+    }
+  }
+
+  Widget openingFields() {
+    final sizes = panels.map(panelDimensions).toList();
+    final complete = sizes.every((size) => size != null);
+    var total = 0;
+    var tallest = 0;
+    if (complete) {
+      for (final size in sizes.nonNulls) {
+        total += size.$1;
+        if (size.$2 > tallest) tallest = size.$2;
+      }
+    }
+    return card(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Measured opening',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            complete
+                ? 'Panel totals · ${quantity(total)} m wide × ${quantity(tallest)} m high'
+                : 'Panel totals appear after you enter every panel size.',
+          ),
+          const SizedBox(height: 8),
+          field(form, 'openingWidth', 'Opening width (m)'),
+          field(form, 'openingHeight', 'Opening height (m)'),
+        ],
+      ),
+    );
+  }
+
+  Widget panelSummary(RecordRow row, int index) {
+    final dimensions = panelDimensions(row);
+    final active = index == activePanel;
+    return RecordCard(
+      selected: active,
+      icon: active
+          ? Icons.edit_outlined
+          : dimensions == null
+          ? Icons.view_column_outlined
+          : Icons.check_circle_outline,
+      title: 'Panel ${index + 1}${active ? ' · Editing' : ''}',
+      subtitle: dimensions == null
+          ? 'Measurements incomplete'
+          : '${quantity(dimensions.$1)} m wide × ${quantity(dimensions.$2)} m high',
+      trailing: Icon(active ? Icons.expand_less : Icons.expand_more),
+      onTap: () => setState(() => activePanel = index),
+    );
+  }
 
   Widget sharedMaterials() {
     final shared = form['shared'] as RecordRow;
@@ -801,10 +929,19 @@ class _QuoteEditorState extends State<QuoteEditor> {
             field(
               extra,
               'qty',
-              length == null ? 'Quantity' : 'Number of pieces',
+              length == null
+                  ? 'Quantity'
+                  : input(extra, 'cutLength').trim().isEmpty
+                  ? 'Whole pieces to purchase'
+                  : 'Required cut count',
             ),
             if (length != null)
-              field(extra, 'cutLength', 'Cut length (m, optional)'),
+              field(
+                extra,
+                'cutLength',
+                'Cut length (m, optional)',
+                changed: () => setState(() {}),
+              ),
           ],
         ),
       ),
@@ -834,7 +971,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
           child: const Text('Save draft'),
         ),
       FilledButton(
-        onPressed: busy
+        onPressed: busy || (step == _EditorStep.review && unverified.isNotEmpty)
             ? null
             : switch (step) {
                 _EditorStep.door => openCosts,
@@ -863,152 +1000,266 @@ class _QuoteEditorState extends State<QuoteEditor> {
     );
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     final palette = SteelPalette.of(context);
-    return Scaffold(
-      appBar: steelAppBar(
-        context,
-        editing
-            ? 'Revise quotation'
-            : widget.draft != null
-            ? 'Edit draft'
-            : 'New Quotation',
-        actions: [
-          if (widget.draft != null)
-            IconButton(
-              onPressed: compare,
-              tooltip: 'Draft version history',
-              icon: const Icon(Icons.history_outlined),
-            ),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        bottom: keyboardOpen,
-        child: SingleChildScrollView(
-          controller: scroll,
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            key: ValueKey((generation, step)),
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: palette.summaryGradient,
-                  border: Border.all(color: palette.steelBorder),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final (index, label) in [
-                        'Door setup',
-                        'Costs',
-                        'Review',
-                      ].indexed)
-                        Semantics(
-                          selected: step.index == index,
-                          child: RecordLabel(
-                            label,
-                            icon: index < step.index ? Icons.check : null,
-                            tone: step.index == index
-                                ? LabelTone.warning
-                                : index < step.index
-                                ? LabelTone.steel
-                                : LabelTone.neutral,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
+    return PopScope<int>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) leaveEditor();
+      },
+      child: Scaffold(
+        appBar: steelAppBar(
+          context,
+          editing
+              ? 'Revise quotation'
+              : widget.draft != null
+              ? 'Edit draft'
+              : 'New Quotation',
+          actions: [
+            if (widget.draft != null)
+              IconButton(
+                onPressed: compare,
+                tooltip: 'Draft version history',
+                icon: const Icon(Icons.history_outlined),
               ),
-              if (error case final message?) ...[
-                const SizedBox(height: 8),
-                card(
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      message,
-                      style: TextStyle(color: palette.error),
-                    ),
+          ],
+        ),
+        body: SafeArea(
+          top: false,
+          bottom: keyboardOpen,
+          child: SingleChildScrollView(
+            controller: scroll,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              key: ValueKey((generation, step)),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: palette.summaryGradient,
+                    border: Border.all(color: palette.steelBorder),
+                    borderRadius: BorderRadius.circular(14),
                   ),
-                ),
-              ],
-              heading(context, input(project, 'name')),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  "${input(project, 'customer')} · ${widget.sample ? 'Sample workspace' : 'Work records'}",
-                  style: TextStyle(color: palette.secondary),
-                ),
-              ),
-              ...switch (step) {
-                _EditorStep.door => doorSetup(editing),
-                _EditorStep.costs => costInputs(),
-                _EditorStep.review => [
-                  if (rows(preview!['lines'])
-                      .any((row) => row['temporary'] == true))
-                    const Align(
-                      alignment: Alignment.centerLeft,
-                      child: RecordLabel(
-                        'Includes fictional sample prices',
-                        tone: LabelTone.warning,
-                      ),
-                    ),
-                  const SizedBox(height: 8),
-                  card(
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
                       children: [
-                        for (final measurement
-                            in preview!['measurements'] as List)
-                          Text(measurement as String),
-                        if (preview!['fullWidthCurtain'] == true)
-                          const Text(
-                            'Harbor Crumb sample uses the full curtain width.',
+                        for (final (index, label) in [
+                          'Door setup',
+                          'Costs',
+                          'Review',
+                        ].indexed)
+                          Semantics(
+                            selected: step.index == index,
+                            child: RecordLabel(
+                              label,
+                              icon: index < step.index ? Icons.check : null,
+                              tone: step.index == index
+                                  ? LabelTone.warning
+                                  : index < step.index
+                                  ? LabelTone.steel
+                                  : LabelTone.neutral,
+                            ),
                           ),
                       ],
                     ),
                   ),
-                  card(CostSummary(preview!)),
-                ],
-              },
-              if (keyboardOpen) stepActions(editing),
-            ],
-          ),
-        ),
-      ),
-      bottomNavigationBar: keyboardOpen
-          ? null
-          : DecoratedBox(
-              decoration: BoxDecoration(
-                color: palette.panel,
-                border: Border(top: BorderSide(color: palette.border)),
-                boxShadow: [
-                  BoxShadow(
-                    color: palette.shadow,
-                    blurRadius: 14,
-                    offset: const Offset(0, -3),
+                ),
+                if (error case final message?) ...[
+                  const SizedBox(height: 8),
+                  card(
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        message,
+                        style: TextStyle(color: palette.error),
+                      ),
+                    ),
                   ),
                 ],
-              ),
-              child: SafeArea(
-                top: false,
-                minimum: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
+                heading(context, input(project, 'name')),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    "${input(project, 'customer')} · ${widget.sample ? 'Sample workspace' : 'Work records'}",
+                    style: TextStyle(color: palette.secondary),
+                  ),
                 ),
-                child: stepActions(editing),
-              ),
+                ...switch (step) {
+                  _EditorStep.door => doorSetup(editing),
+                  _EditorStep.costs => costInputs(),
+                  _EditorStep.review => [
+                    if (unverified.isNotEmpty)
+                      card(
+                        RecordLabel(
+                          'Confirm prices in Materials before issuing · ${unverified.join(', ')}',
+                          tone: LabelTone.warning,
+                        ),
+                      ),
+                    if (unverified.isEmpty &&
+                        rows(preview!['lines'])
+                            .any((row) => row['temporary'] == true))
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: RecordLabel(
+                          'Includes fictional sample prices',
+                          tone: LabelTone.warning,
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    card(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (final measurement
+                              in preview!['measurements'] as List)
+                            Text(measurement as String),
+                          if (preview!['fullWidthCurtain'] == true)
+                            const Text(
+                              'Harbor Crumb sample uses the full curtain width.',
+                            ),
+                        ],
+                      ),
+                    ),
+                    card(CostSummary(preview!, sample: widget.sample)),
+                  ],
+                },
+                if (keyboardOpen) stepActions(editing),
+              ],
             ),
+          ),
+        ),
+        bottomNavigationBar: keyboardOpen
+            ? null
+            : DecoratedBox(
+                decoration: BoxDecoration(
+                  color: palette.panel,
+                  border: Border(top: BorderSide(color: palette.border)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: palette.shadow,
+                      blurRadius: 14,
+                      offset: const Offset(0, -3),
+                    ),
+                  ],
+                ),
+                child: SafeArea(
+                  top: false,
+                  minimum: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: stepActions(editing),
+                ),
+              ),
+      ),
     );
   }
 }
 
+Future<void> showDraftHistory(
+  BuildContext context,
+  SteelStore store,
+  int draftId,
+) async {
+  try {
+    final entries = await store.draftHistory(draftId);
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('Draft version history'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < entries.length; i++)
+              ListTile(
+                title: Text('Version ${entries[i]['number']}'),
+                subtitle: Text(input(entries[i], 'created')),
+                onTap: () {
+                  final version = decode(entries[i]['inputs']);
+                  final current = decode(entries.first['inputs']);
+                  showDialog<void>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      scrollable: true,
+                      title: Text(
+                        'Current vs. version ${entries[i]['number']}',
+                      ),
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Current saved draft'),
+                          ..._describeDraft(current),
+                          const Divider(),
+                          const Text('Selected version'),
+                          ..._describeDraft(version),
+                        ],
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('Close'),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  } catch (failure) {
+    if (context.mounted) notify(context, failureMessage(failure));
+  }
+}
+
+Iterable<Widget> _describeDraft(RecordRow draft) sync* {
+  for (final (index, panel) in rows(draft['panels']).indexed) {
+    yield Text(
+      'Panel ${index + 1} · ${panel['width']} m wide × ${panel['height']} m high · ${panel['thickness']} mm ${panel['color']}',
+    );
+    yield Text(
+      'Slat count: ${input(panel, 'slats').isEmpty ? 'automatic' : panel['slats']} · Spring: ${input(panel, 'spring').isEmpty ? 'automatic' : panel['spring']}',
+    );
+    for (final item in (panel['adjust'] as RecordRow).entries) {
+      yield Text('${partNames[item.key]}: ${item.value}');
+    }
+    for (final item in ((panel['cuts'] as RecordRow?) ?? {}).entries) {
+      if (item.value != '') {
+        yield Text('${partNames[item.key]} cut · ${item.value} m');
+      }
+    }
+  }
+  yield Text(
+    'Side plates: ${draft['plate']} in · Labor: ${draft['labor']} · Expenses: ${draft['expenses']} · Markup: ${draft['markup']}% · Discount: ${draft['discount']}',
+  );
+  for (final item in rows(draft['extras'])) {
+    final panel = item['panel'] as int? ?? 0;
+    final cut = input(item, 'cutLength');
+    yield Text(
+      "${panel == 0 ? 'Shared' : 'Panel $panel'} · ${item['code']} × ${item['qty']}"
+      "${cut.isEmpty ? '' : ' · $cut m cuts'}",
+    );
+  }
+  for (final item in (draft['shared'] as RecordRow).entries) {
+    yield Text('${item.key}: ${item.value}');
+  }
+}
+
 class _ExtraPicker extends StatefulWidget {
-  const _ExtraPicker(this.catalog);
+  const _ExtraPicker(this.catalog, {required this.sample});
+  final bool sample;
   final List<RecordRow> catalog;
   @override
   State<_ExtraPicker> createState() => _ExtraPickerState();
@@ -1016,6 +1267,12 @@ class _ExtraPicker extends StatefulWidget {
 
 class _ExtraPickerState extends State<_ExtraPicker> {
   String search = '';
+  Iterable<RecordRow> get matching => widget.catalog.where(
+    (row) =>
+        row['code'] != 'LOCK' &&
+        '${row['name']} ${row['code']}'.toLowerCase().contains(search),
+  );
+
   @override
   Widget build(BuildContext context) => SafeArea(
     child: Padding(
@@ -1033,19 +1290,19 @@ class _ExtraPickerState extends State<_ExtraPicker> {
           Expanded(
             child: ListView(
               children: [
-                for (final row in widget.catalog)
-                  if ('${row['name']} ${row['code']}'.toLowerCase().contains(
-                    search,
-                  ))
-                    ListTile(
-                      title: Text(input(row, 'name')),
-                      subtitle: Text(
-                        row['price'] == null
-                            ? 'Price required'
-                            : '${peso(row['price'] as int)} / ${row['unit']}',
-                      ),
-                      onTap: () => Navigator.pop(context, row['code']),
+                if (matching.isEmpty)
+                  const ListTile(title: Text('No matching materials.')),
+                for (final row in matching)
+                  ListTile(
+                    title: Text(input(row, 'name')),
+                    subtitle: Text(
+                      row['price'] == null
+                          ? 'Price required · per ${row['unit']}'
+                          : '${peso(row['price'] as int)} / ${row['unit']}'
+                                '${row['temporary'] == 1 ? (widget.sample ? ' · Sample price' : ' · Unverified price') : ''}',
                     ),
+                    onTap: () => Navigator.pop(context, row['code']),
+                  ),
               ],
             ),
           ),

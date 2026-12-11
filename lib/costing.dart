@@ -120,6 +120,7 @@ RecordRow newPanel() => {
   'spring': '',
   'springCount': 1,
   'cuts': <String, Object?>{},
+  'cutCounts': <String, Object?>{},
   'slats': '',
   'adjust': <String, Object?>{},
 };
@@ -128,6 +129,8 @@ RecordRow newDraft(int project) => {
   'project': project,
   'name': '',
   'panels': [newPanel()],
+  'openingWidth': '',
+  'openingHeight': '',
   'plate': 13,
   'extras': <RecordRow>[],
   'shared': <String, Object?>{},
@@ -162,15 +165,27 @@ int stockCutLength(
   String label = 'stock cut length',
 ]) => scaled(raw, 3, 100, stockSize < 6000 ? stockSize : 6000, label);
 
+void validateOpening(RecordRow draft, String key, int expected) {
+  final width = key == 'openingWidth';
+  final label = width ? 'opening width' : 'opening height';
+  if (scaled(input(draft, key), 3, 100, 100000, label) != expected) {
+    throw RuleError(
+      width
+          ? 'Opening width must equal the combined panel width of ${quantity(expected)} m.'
+          : 'Opening height must equal the tallest panel at ${quantity(expected)} m.',
+    );
+  }
+}
+
 List<int> panelPrices(RecordRow cost, int quoted) {
   final totals = (cost['panelWeights'] ?? cost['panelTotals']) as List?;
   return totals == null ? [] : allocateAmount(quoted, totals.cast<int>());
 }
 
-int _sharedCount(String raw) {
+int wholeCount(String raw, String label) {
   final count = int.tryParse(raw);
   if (count == null || count < 1 || count > 10000) {
-    throw const RuleError('Use 1 to 10,000 whole pieces for shared materials.');
+    throw RuleError('Enter a whole count from 1 to 10,000 for $label.');
   }
   return count;
 }
@@ -199,6 +214,10 @@ class Costing {
       throw const RuleError('Combined panel width cannot exceed 100 metres.');
     }
     final tallest = height.reduce((a, b) => a > b ? a : b);
+    if (panels.length > 1) {
+      validateOpening(draft, 'openingWidth', combinedWidth);
+      validateOpening(draft, 'openingHeight', tallest);
+    }
     final guide = [
       8,
       10,
@@ -210,6 +229,9 @@ class Costing {
     final lines = <RecordRow>[];
     final panelMaterials = List.filled(panels.length, 0);
     final stockCuts = <String, List<StockCut>>{};
+    var joinsStock = false;
+    final pooledAmounts = <({int amount, List<int>? weights})>[];
+    final areas = [for (final (index, w) in width.indexed) w * height[index]];
 
     void line(
       String code,
@@ -241,13 +263,10 @@ class Costing {
         );
       }
       final amount = roundRatio(price * qty, 1000);
-      if (panel > 0) {
+      if (panel > 0 && bars == null) {
         panelMaterials[panel - 1] += amount;
       } else {
-        final allocation = allocateAmount(amount, weights ?? width);
-        for (final (index, share) in allocation.indexed) {
-          panelMaterials[index] += share;
-        }
+        pooledAmounts.add((amount: amount, weights: weights));
       }
       lines.add({
         'code': code,
@@ -273,17 +292,11 @@ class Costing {
     }
 
     void stockLine(String code, int size, List<List<StockCut>> bars) {
-      final weights = List.filled(panels.length, 0);
+      final weights = List.filled(panels.length + 1, 0);
       final owners = <int>{};
       for (final cut in bars.expand((bar) => bar)) {
         owners.add(cut.panel);
-        if (cut.panel > 0) {
-          weights[cut.panel - 1] += cut.millimetres * combinedWidth;
-        } else {
-          for (final (index, panelWidth) in width.indexed) {
-            weights[index] += cut.millimetres * panelWidth;
-          }
-        }
+        weights[cut.panel] += cut.millimetres;
       }
       line(
         code,
@@ -384,7 +397,7 @@ class Costing {
           panels.length == 1 ? 2000 : 1000,
         );
       }
-      for (final (code, pieces) in [
+      for (final (code, defaultCuts) in [
         ('BARREL-PIPE-S20', 1),
         ('BARS-SQUARE-05', 2),
       ]) {
@@ -400,25 +413,28 @@ class Costing {
         final length = specified.isEmpty
             ? w
             : stockCutLength(specified, size, '${partNames[code]} cut length');
+        joinsStock = joinsStock || length > size;
+        final counts = p['cutCounts'] as RecordRow? ?? const {};
+        final requested = input(counts, code).trim();
+        final pieces = requested.isEmpty
+            ? defaultCuts
+            : wholeCount(requested, '${partNames[code]} cuts');
         final cuts = <StockCut>[
           for (var piece = 0; piece < pieces; piece++)
             for (var left = length; left > 0; left -= size)
               (panel: i + 1, millimetres: left > size ? size : left),
         ];
-        if (reserved.isEmpty) {
-          (stockCuts[code] ??= []).addAll(cuts);
-        } else {
-          final planned = planStock(size, cuts);
+        (stockCuts[code] ??= []).addAll(cuts);
+        if (reserved.isNotEmpty) {
+          final planned = planStock(size, cuts).length;
           final actual = scaled(reserved, 3, 1000, 10000000, partNames[code]!);
-          if (actual % 1000 != 0 || actual ~/ 1000 < planned.length) {
+          if (actual % 1000 != 0 || actual ~/ 1000 < planned) {
             throw RuleError(
-              'Panel ${i + 1} needs at least ${planned.length} whole stock pieces for ${partNames[code]}.',
+              'Panel ${i + 1} needs at least $planned whole stock pieces for ${partNames[code]}.',
             );
           }
-          planned.addAll(
-            List.generate(actual ~/ 1000 - planned.length, (_) => <StockCut>[]),
-          );
-          stockLine(code, size, planned);
+          final surplus = actual - planned * 1000;
+          if (surplus > 0) line(code, surplus, i + 1, extra: true);
         }
       }
       part('ROLLER', 'ROLLER', spring?.$2 == 2 ? 4000 : 3000);
@@ -433,18 +449,19 @@ class Costing {
       if (panels.length == 1) break;
       final override = input(shared, key).trim();
       if (override == 'omit') continue;
-      final weights = List.filled(panels.length, 0);
       var quantity = 0;
       for (var i = 1; i < panels.length; i++) {
         // Older drafts can still carry adjustments for individual connections.
         final change = override.isEmpty ? input(shared, '$key-$i').trim() : '';
         if (change == 'omit') continue;
-        final count = change.isEmpty ? 1 : _sharedCount(change);
-        weights[i - 1] += count;
-        weights[i] += count;
+        final count = change.isEmpty
+            ? 1
+            : wholeCount(change, 'shared materials');
         quantity += count;
       }
-      if (override.isNotEmpty) quantity = _sharedCount(override);
+      if (override.isNotEmpty) {
+        quantity = wholeCount(override, 'shared materials');
+      }
       if (quantity == 0) continue;
       if (key == 'CENTER-GUIDE' && guide == null) {
         throw const RuleError('Height exceeds a 14 ft center guide.');
@@ -453,7 +470,6 @@ class Costing {
         code,
         quantity * 1000,
         0,
-        weights: weights,
         maxQuantity: (panels.length - 1) * 10000000,
       );
     }
@@ -484,9 +500,23 @@ class Costing {
         line(code, qty, panel, extra: true);
       }
     }
+    final commonWeights = panelMaterials.any((amount) => amount > 0)
+        ? List.of(panelMaterials)
+        : areas;
     for (final entry in stockCuts.entries) {
       final size = stockLength(materials[entry.key] ?? {'code': entry.key})!;
       stockLine(entry.key, size, planStock(size, entry.value));
+    }
+    for (final pooled in pooledAmounts) {
+      final cuts = pooled.weights;
+      final shares = cuts == null ? null : allocateAmount(pooled.amount, cuts);
+      final common = allocateAmount(
+        shares?.first ?? pooled.amount,
+        commonWeights,
+      );
+      for (final (index, amount) in common.indexed) {
+        panelMaterials[index] += amount + (shares?[index + 1] ?? 0);
+      }
     }
     if (lines.isEmpty) throw const RuleError('Include at least one material.');
     final materialsTotal = lines.fold<int>(
@@ -519,11 +549,10 @@ class Costing {
       'total': total,
       'discount': discount,
       'quoted': total - discount,
+      if (joinsStock) 'joinsStock': true,
       if (fullWidthCurtain) 'fullWidthCurtain': true,
       if (!legacySample)
-        'panelWeights': materialsTotal == 0
-            ? List.filled(panels.length, 1)
-            : panelMaterials,
+        'panelWeights': materialsTotal == 0 ? areas : panelMaterials,
       'measurements': [
         for (var i = 0; i < panels.length; i++)
           '${panels.length == 1 ? '' : 'Panel ${i + 1} · '}${quantity(width[i])} m wide × ${quantity(height[i])} m high',

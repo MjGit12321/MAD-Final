@@ -122,6 +122,8 @@ void main() {
               newPanel()
                 ..addAll({'height': i == 2 ? '2.9' : '2', 'width': '3'}),
           ]
+          ..['openingWidth'] = '${panels * 3}'
+          ..['openingHeight'] = '2.9'
           ..['shared'] = {'FOOTBOLT-1': 'omit', 'CENTER-PLATE': '7'};
         final cost = const Costing().calculate(draft, referenceCatalog(true));
         final lines = rows(cost['lines']);
@@ -148,6 +150,76 @@ void main() {
       },
     );
   }
+
+  test('Two panels validate the opening and pool cut-count overrides', () {
+    final draft = newDraft(1)
+      ..addAll({
+        'openingWidth': '4.9',
+        'openingHeight': '2',
+        'panels': [
+          for (var i = 0; i < 2; i++)
+            newPanel()..addAll({'width': '3', 'height': '2'}),
+        ],
+      });
+    final catalog = referenceCatalog(true);
+    expect(
+      () => const Costing().calculate(draft, catalog),
+      throwsA(
+        predicate(
+          (Object error) => error.toString().contains(
+            'Opening width must equal the combined panel width of 6 m',
+          ),
+        ),
+      ),
+    );
+    draft['openingWidth'] = '6';
+    var lines = rows(const Costing().calculate(draft, catalog)['lines']);
+    int purchased(String code) =>
+        lines.singleWhere((line) => line['code'] == code)['qty'] as int;
+    expect(purchased('BARREL-PIPE-S20'), 1000);
+    expect(purchased('BARS-SQUARE-05'), 2000);
+    (rows(draft['panels']).first['cutCounts'] as RecordRow)['BARREL-PIPE-S20'] =
+        '3';
+    lines = rows(const Costing().calculate(draft, catalog)['lines']);
+    expect(purchased('BARREL-PIPE-S20'), 2000);
+  });
+
+  test('Common costs follow frozen direct shares and zero-cost fallback uses panel area', () {
+    final draft = newDraft(1)
+      ..addAll({
+        'openingWidth': '5',
+        'openingHeight': '2',
+        'panels': [
+          for (final width in ['2', '3'])
+            newPanel()..addAll({
+              'width': width,
+              'height': '2',
+              'adjust': {for (final key in partNames.keys) key: 'omit'},
+            }),
+        ],
+        'shared': {
+          'FOOTBOLT': 'omit',
+          'CENTER-GUIDE': 'omit',
+          'CENTER-PLATE': 'omit',
+        },
+        'extras': [
+          {'code': 'LOCK', 'qty': '1', 'panel': 1},
+          {'code': 'LOCK', 'qty': '3', 'panel': 2},
+          {'code': 'LOCK', 'qty': '2'},
+        ],
+      });
+    final cost = const Costing().calculate(draft, referenceCatalog(true));
+    expect(cost['panelWeights'], [11250, 33750]);
+    expect(panelPrices(cost, 44999), [11250, 33749]);
+    final zero = referenceCatalog(true)
+        .map((row) => {...row, 'price': 0})
+        .toList();
+    draft['labor'] = '100';
+    expect(panelPrices(const Costing().calculate(draft, zero), 10000), [
+      4000,
+      6000,
+    ]);
+  });
 
   test('Panel allocation distributes centavos by saved material shares', () {
     expect(
@@ -221,7 +293,9 @@ void main() {
         newPanel()..addAll({'height': '2', 'width': '2'}),
         newPanel()..addAll({'height': '2.9', 'width': '2'}),
         newPanel()..addAll({'height': '2', 'width': '2'}),
-      ];
+      ]
+      ..['openingWidth'] = '6'
+      ..['openingHeight'] = '2.9';
     final lines = rows(
       const Costing().calculate(draft, referenceCatalog(true))['lines'],
     );
@@ -244,6 +318,8 @@ void main() {
   test('Five panels share their stock and keep panel-specific costs', () {
     final draft = newDraft(1)
       ..addAll({
+        'openingWidth': '10',
+        'openingHeight': '2',
         'panels': [
           for (var i = 0; i < 5; i++)
             newPanel()..addAll({'height': '2', 'width': '2'}),
@@ -328,7 +404,12 @@ void main() {
     test('Sample and work records are isolated and sample revisions survive reopening', () async {
       final primary = await fresh(sample: false);
       expect(await primary.projects(), isEmpty);
-      expect(await primary.materials(), await store.materials());
+      final byCode = {
+        for (final row in await primary.materials()) row['code']: row,
+      };
+      for (final row in referenceCatalog(false)) {
+        expect(byCode[row['code']], row);
+      }
       await primary.db.close();
       await store.db.close();
       store = await fresh();
@@ -401,7 +482,11 @@ void main() {
 
         final primary = await fresh(sample: false);
         try {
-          final customer = await primary.addCustomer('Work customer', '', '');
+          final customer = await primary.addCustomer(
+            'Work customer',
+            '',
+            '09171234567',
+          );
           final workProject = await primary.addProject(
             customer,
             'Harbor Crumb Storefront',
@@ -409,6 +494,9 @@ void main() {
             '',
           );
           expect(workProject, project);
+          for (final (code, _, price, _) in expected) {
+            await primary.setPrice(code, decimalMoney(price));
+          }
           final (workCost, _) = await primary.previewQuotation(
             bakery(workProject)..['harborBenchmark'] = true,
           );
@@ -448,10 +536,13 @@ void main() {
       );
       await store.db.execute('ALTER TABLE estimates DROP COLUMN document');
       await store.db.execute('ALTER TABLE estimates DROP COLUMN rule_version');
+      await store.db.execute(
+        'ALTER TABLE drafts DROP COLUMN converted_quote_id',
+      );
       await store.db.setVersion(1);
       await store.db.close();
       store = await fresh();
-      expect(await store.db.getVersion(), 4);
+      expect(await store.db.getVersion(), 5);
       expect(await store.drafts(), savedDrafts);
       expect(await store.history(quote['id'] as int), savedHistory);
       expect(await store.estimate(quote['estimate_id'] as int), savedEstimate);
@@ -465,18 +556,22 @@ void main() {
         'Custom tube',
         'pc',
         '425',
-        stockLengthMetres: '5.8',
+        stockLengthMetres: '6',
       );
       final custom = (await store.materials()).singleWhere(
         (line) => line['name'] == 'Custom tube',
       );
-      expect(custom['stock_length_mm'], 5800);
+      expect(custom['stock_length_mm'], 6000);
     });
 
-    test('Version four fills only missing built-in work prices', () async {
+    test('Version five migrates confirmed rates and blocks unverified work issuance', () async {
       var primary = await fresh(sample: false);
       try {
-        final customer = await primary.addCustomer('Work customer', '', '');
+        final customer = await primary.addCustomer(
+          'Work customer',
+          '',
+          '09171234567',
+        );
         final project = await primary.addProject(
           customer,
           'Storefront',
@@ -484,17 +579,34 @@ void main() {
           '',
         );
         final draft = bakery(project);
-        final (cost, _) = await primary.previewQuotation(draft);
-        await primary.saveQuotation(draft, cost);
-        final estimateId =
-            (await primary.quotations()).single['estimate_id'] as int;
+        for (final row in referenceCatalog(true)) {
+          await primary.setPrice(
+            input(row, 'code'),
+            decimalMoney(row['price'] as int),
+          );
+        }
+        final (oldCost, _) = await primary.previewQuotation(draft);
+        await primary.saveQuotation(draft, oldCost);
+        final quotation = (await primary.quotations()).single;
+        final estimateId = quotation['estimate_id'] as int;
         final snapshot = await primary.estimate(estimateId);
         await primary.addMaterial('EXTRA', 'Custom hardware', 'pc', '');
-        await primary.db.update('materials', {'price': null, 'temporary': 0});
-        await primary.setPrice('BOTTOM', '123.45');
+        for (final row in referenceCatalog(true)) {
+          await primary.db.update(
+            'materials',
+            {'price': row['price'], 'temporary': 1},
+            where: 'code = ?',
+            whereArgs: [row['code']],
+          );
+        }
+        await primary.setPrice('ROLLER', '123.45');
         await primary.setPrice('LOCK', '0');
+        await primary.setPrice('GUIDE-8FT', '');
         await store.setPrice('SLAT-04-PLAIN', '96');
-        await primary.db.setVersion(3);
+        await primary.db.execute(
+          'ALTER TABLE drafts DROP COLUMN converted_quote_id',
+        );
+        await primary.db.setVersion(4);
         await primary.db.close();
         primary = await fresh(sample: false);
 
@@ -505,8 +617,12 @@ void main() {
           final code = sample['code'];
           final actual = catalog[code]!;
           final expected = switch (code) {
-            'BOTTOM' => (12345, 0),
+            'ROLLER' => (12345, 0),
             'LOCK' => (0, 0),
+            _ when confirmedWorkshopPrices.containsKey(code) => (
+              confirmedWorkshopPrices[code],
+              0,
+            ),
             _ => (sample['price'], 1),
           };
           expect(
@@ -517,23 +633,25 @@ void main() {
         }
         expect(catalog['EXTRA-001']?['price'], isNull);
         expect(await primary.estimate(estimateId), snapshot);
-        expect((await primary.quotations()).single['current'], cost['quoted']);
         expect(
-          (await store.materials()).singleWhere(
-            (row) => row['code'] == 'SLAT-04-PLAIN',
-          )['price'],
-          9600,
+          (await primary.quotations()).single['current'],
+          oldCost['quoted'],
         );
-
-        await primary.setPrice('GUIDE-8FT', '');
-        await primary.db.close();
-        primary = await fresh(sample: false);
-        expect(
-          (await primary.materials()).singleWhere(
-            (row) => row['code'] == 'GUIDE-8FT',
-          )['price'],
-          isNull,
+        final (preview, _) = await primary.previewQuotation(draft);
+        expect(primary.unverifiedWorkPrices(preview), {
+          'SLAT-04-PLAIN',
+          'BOTTOM',
+        });
+        await expectLater(
+          primary.saveQuotation(draft, preview),
+          throwsA(isA<RuleError>()),
         );
+        expect(await primary.quotations(), hasLength(1));
+        await primary.setPrice('SLAT-04-PLAIN', '96');
+        await primary.setPrice('BOTTOM', '90');
+        final (confirmed, _) = await primary.previewQuotation(draft);
+        await primary.saveQuotation(draft, confirmed);
+        expect(await primary.quotations(), hasLength(2));
       } finally {
         await primary.db.close();
       }
@@ -552,7 +670,7 @@ void main() {
       final customer = await store.addCustomer(
         'Fictional',
         'qa@example.test',
-        '',
+        '09172345678',
       );
       final project = await store.addProject(
         customer,
@@ -580,7 +698,11 @@ void main() {
         store.deleteCustomer(currentCustomer),
         throwsA(isA<RuleError>()),
       );
-      final unused = await store.addCustomer('Unused test customer', '', '');
+      final unused = await store.addCustomer(
+        'Unused test customer',
+        '',
+        '09171234567',
+      );
       await store.deleteCustomer(
         (await store.customers()).firstWhere((row) => row['id'] == unused),
       );
@@ -630,6 +752,23 @@ void main() {
       expect(saved['project_id'], project);
       expect(saved['original'], 955965);
       expect((await store.drafts()).where((d) => d['id'] == draftId), isEmpty);
+      final archived = (await store.drafts(converted: true)).single;
+      expect(
+        (
+          archived['id'],
+          archived['project_id'],
+          archived['converted_quote_id'],
+        ),
+        (draftId, project, id),
+      );
+      expect((await store.draftHistory(draftId)).map((row) => row['number']), [
+        2,
+        1,
+      ]);
+      await expectLater(
+        store.saveDraft(input, loaded: latest),
+        throwsA(isA<RuleError>()),
+      );
     });
 
     test(
@@ -671,7 +810,7 @@ void main() {
       await store.db.close();
       store = await fresh();
       final saved = (await store.quotations()).single;
-      expect(saved['status'], 'Awaiting feedback');
+      expect(saved['status'], revisedStatus);
       expect(saved['current'], 924450);
       expect(
         (await store.history(saved['id'] as int)).first['reason'],
@@ -694,7 +833,7 @@ void main() {
           (await store.quotations()).singleWhere((row) => row['id'] == id);
       final r0 = await current();
       final firstEstimate = await store.estimate(r0['estimate_id'] as int);
-      expect(firstEstimate['rule_version'], reportRuleVersion);
+      expect(firstEstimate['rule_version'], currentRuleVersion);
       await expectLater(
         store.updateProject(project, '', '', ''),
         throwsA(isA<RuleError>()),
@@ -727,7 +866,10 @@ void main() {
       await store.discount(await current(), '100', 'First discount');
       await store.discount(await current(), '50', 'Second discount');
       final discounted = await current();
-      expect(discounted['status'], 'Awaiting feedback');
+      expect(
+        (discounted['status'], discounted['remarks']),
+        (revisedStatus, revisedStatus),
+      );
       expect(discounted['estimate_id'], r0['estimate_id']);
       expect(discounted['current'], 935965);
       expect(decode(discounted['cost'])['quoted'], 950965);
@@ -744,7 +886,7 @@ void main() {
       final revised = await current();
       expect(
         (revised['revision'], revised['status'], revised['current']),
-        (3, 'Awaiting feedback', 945965),
+        (3, revisedStatus, 945965),
       );
       final latest = await store.estimate(revised['estimate_id'] as int);
       expect(
