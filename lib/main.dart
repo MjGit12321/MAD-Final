@@ -816,8 +816,14 @@ class _WorkspaceState extends State<Workspace> {
             details: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (stockLength(row) case final length?)
+                if (stockLength(row) case final length?) ...[
                   Text('${quantity(length)} m per stock piece'),
+                  if (!supportsStock(row, length))
+                    const RecordLabel(
+                      'Unsupported stock',
+                      tone: LabelTone.warning,
+                    ),
+                ],
                 if (row['price'] == null)
                   const RecordLabel('Missing price', tone: LabelTone.warning)
                 else ...[

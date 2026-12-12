@@ -338,7 +338,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
       'SIDE-PLATE' => "${form['plate']} in",
       'SPRING' => spring,
       'BARREL-PIPE-S20' || 'BARS-SQUARE-05' =>
-        '${input(counts, key).isEmpty ? (key == 'BARREL-PIPE-S20' ? '1' : '2') : counts[key]} required · ${stockCutLabel(cuts, key)} per cut',
+        '${input(counts, key).isEmpty ? (key == 'BARREL-PIPE-S20' ? '1' : '2') : counts[key]} required · panel width per cut',
       _ => null,
     };
     final status = switch (value) {
@@ -360,11 +360,11 @@ class _QuoteEditorState extends State<QuoteEditor> {
             : '$specification\n$status',
       ),
       children: [
-        if (isStock && value != 'omit')
+        if (isStock && value != 'omit' && input(cuts, key).trim().isNotEmpty)
           field(
             cuts,
             key,
-            'Cut length per piece (m)',
+            'Previous cut length (clear to use panel width)',
             changed: () => setState(() {}),
           ),
         if (isStock) ...[
@@ -404,11 +404,6 @@ class _QuoteEditorState extends State<QuoteEditor> {
           adjustment(values, key, label, live: true),
       ],
     );
-  }
-
-  String stockCutLabel(RecordRow cuts, String key) {
-    final length = input(cuts, key).trim();
-    return length.isEmpty ? 'panel width' : '$length m';
   }
 
   Widget adjustment(
@@ -532,7 +527,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
           if (raw.isEmpty) continue;
           try {
             if (identical(values, cuts)) {
-              stockCutLength(raw, 6000);
+              throw const RuleError(standardCutWidthError);
             } else {
               wholeCount(raw, '${partNames[code]} cuts');
             }
@@ -604,7 +599,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
     }
     for (final extra in extras) {
       final panel = extra['panel'] as int? ?? 0;
-      if (panel > panels.length) {
+      if (panel < 0 || panel > panels.length) {
         showFieldError(
           extra,
           'panel',
@@ -617,7 +612,9 @@ class _QuoteEditorState extends State<QuoteEditor> {
           .where((row) => row['code'] == extra['code'])
           .firstOrNull;
       final stock = material == null ? null : stockLength(material);
+      final cut = input(extra, 'cutLength').trim();
       try {
+        if (stock != null) validateStockMaterial(material!, stock);
         if (stock == null) {
           scaled(input(extra, 'qty'), 3, 1, 10000000, 'extra quantity');
         } else {
@@ -627,14 +624,13 @@ class _QuoteEditorState extends State<QuoteEditor> {
         showFieldError(extra, 'qty', failure.message, _EditorStep.costs);
         return;
       }
-      final cut = input(extra, 'cutLength').trim();
-      if (stock != null && cut.isNotEmpty) {
+      if (cut.isNotEmpty) {
         try {
-          stockCutLength(cut, stock);
+          extraCutLength(extra, stock);
         } on RuleError catch (failure) {
           showFieldError(
             extra,
-            'cutLength',
+            failure.message == stockCutPanelError ? 'panel' : 'cutLength',
             failure.message,
             _EditorStep.costs,
           );
@@ -897,6 +893,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
         .firstOrNull;
     final length = material == null ? null : stockLength(material);
     final assigned = extra['panel'] as int? ?? 0;
+    final cut = input(extra, 'cutLength').trim();
     return KeyedSubtree(
       key: ObjectKey(extra),
       child: card(
@@ -922,9 +919,13 @@ class _QuoteEditorState extends State<QuoteEditor> {
               ],
             ),
             menu<int>(extra, 'panel', 'Apply to', {
-              0: 'Shared across the quotation',
+              if (cut.isEmpty || assigned == 0)
+                0: cut.isEmpty
+                    ? 'Shared across the quotation'
+                    : 'Choose a panel',
               for (var i = 1; i <= panels.length; i++) i: 'Panel $i',
-              if (assigned > panels.length) assigned: 'Removed panel $assigned',
+              if (assigned < 0 || assigned > panels.length)
+                assigned: 'Unavailable panel $assigned',
             }),
             field(
               extra,
@@ -935,7 +936,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
                   ? 'Whole pieces to purchase'
                   : 'Required cut count',
             ),
-            if (length != null)
+            if (length != null || cut.isNotEmpty)
               field(
                 extra,
                 'cutLength',
@@ -1267,11 +1268,12 @@ class _ExtraPicker extends StatefulWidget {
 
 class _ExtraPickerState extends State<_ExtraPicker> {
   String search = '';
-  Iterable<RecordRow> get matching => widget.catalog.where(
-    (row) =>
-        row['code'] != 'LOCK' &&
-        '${row['name']} ${row['code']}'.toLowerCase().contains(search),
-  );
+  Iterable<RecordRow> get matching => widget.catalog.where((row) {
+    final stock = stockLength(row);
+    return row['code'] != 'LOCK' &&
+        (stock == null || supportsStock(row, stock)) &&
+        '${row['name']} ${row['code']}'.toLowerCase().contains(search);
+  });
 
   @override
   Widget build(BuildContext context) => SafeArea(

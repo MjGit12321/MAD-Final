@@ -26,7 +26,9 @@ String now() => DateTime.now().toUtc().toIso8601String();
 const harborCrumbProject = 'Harbor Crumb Storefront';
 const legacyRuleVersion = 'roll-up-v9';
 const benchmarkRuleVersion = 'harbor-crumb-full-width-benchmark';
-const currentRuleVersion = 'roll-up-mobile-2026-12-11';
+const currentRuleVersion = 'roll-up-mobile-2026-12-12';
+const legacyPriceRecovery =
+    'This saved estimate contains unverified prices. Confirm the rates in Materials, then revise and save the estimate before applying a discount.';
 const confirmedWorkshopPrices = {
   'FOOTBOLT': 4500,
   'GUIDE-8FT': 24400,
@@ -540,7 +542,7 @@ class SteelStore {
   }
 
   int previewDiscount(RecordRow quote, String value, String reason) {
-    if (quote['cost'] != null) _verifyIssuePrices(decode(quote['cost']));
+    if (quote['cost'] != null) _verifyDiscountPrices(decode(quote['cost']));
     requiredText(reason, 'a revision reason', 250);
     final discount = cents(value, 'discount');
     final current = quote['current'] as int;
@@ -560,7 +562,7 @@ class SteelStore {
           where: 'id = ?',
           whereArgs: [quote['estimate_id']],
         )).single;
-        _verifyIssuePrices(decode(saved['cost']));
+        _verifyDiscountPrices(decode(saved['cost']));
         await _revision(
           tx,
           quote,
@@ -569,6 +571,12 @@ class SteelStore {
           'Discount',
         );
       });
+
+  void _verifyDiscountPrices(RecordRow cost) {
+    if (unverifiedWorkPrices(cost).isNotEmpty) {
+      throw const RuleError(legacyPriceRecovery);
+    }
+  }
 
   static Future<void> _revision(
     DatabaseExecutor tx,

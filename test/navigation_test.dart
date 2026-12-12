@@ -183,19 +183,51 @@ void main() {
     expect(find.text('Panel 5'), findsOneWidget);
     expect(find.text('Opening width (m)'), findsOneWidget);
     expect(find.text('Opening height (m)'), findsOneWidget);
+
+    final height = find.widgetWithText(TextFormField, 'Height (m)');
+    await tester.ensureVisible(height);
+    await tester.enterText(height, '2');
+    await tester.ensureVisible(find.text('Panel 5'));
+    await tester.tap(find.text('Panel 5'));
+    await tester.pumpAndSettle();
+    expect(find.text('Panel 5 · Editing'), findsOneWidget);
+    await tester.ensureVisible(height);
+    await tester.enterText(height, '2.5');
+    await tester.ensureVisible(find.text('Panel 1'));
+    await tester.tap(find.text('Panel 1'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextFormField>(height).initialValue, '2');
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Discard unsaved changes?'), findsOneWidget);
+    await tester.tap(find.text('Keep editing'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Panel 5'));
+    await tester.tap(find.text('Panel 5'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextFormField>(height).initialValue, '2.5');
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Discard unsaved changes?'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Discard changes'));
+      await tester.pumpAndSettle();
+      // Wait for the workspace's serialized database reload after the pop.
+      await store.projects();
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Saved quotations'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
   for (final (width, dark, scale) in [
-    (320.0, false, 1.0),
-    (320.0, true, 1.5),
-    (390.0, true, 1.0),
-    (390.0, false, 1.5),
-    (430.0, false, 1.0),
-    (430.0, true, 1.5),
+    for (final width in [320.0, 390.0, 430.0])
+      for (final scale in [1.0, 1.5])
+        for (final dark in [false, true]) (width, dark, scale),
   ]) {
     testWidgets(
-      'Workspace and quote editor fit at ${width.toInt()} dp and ${scale}x text',
+      'Workspace and quote editor fit at ${width.toInt()} dp and ${scale}x text in ${dark ? 'dark' : 'light'} mode',
       (tester) async {
         tester.view.physicalSize = Size(width, 844);
         tester.view.devicePixelRatio = 1;

@@ -165,6 +165,32 @@ int stockCutLength(
   String label = 'stock cut length',
 ]) => scaled(raw, 3, 100, stockSize < 6000 ? stockSize : 6000, label);
 
+const standardCutWidthError =
+    'Clear the previous cut length. Standard pipe and bar cuts use the panel width.';
+const stockCutPanelError = 'Choose a panel for this stock cut.';
+
+bool supportsStock(RecordRow material, int size) =>
+    size == 6000 && input(material, 'unit').toLowerCase() == 'pc';
+
+void validateStockMaterial(RecordRow material, int size) {
+  if (!supportsStock(material, size)) {
+    throw RuleError(
+      '${material['name']} must be 6 m stock priced per piece (pc). Replace this material with an approved catalog item.',
+    );
+  }
+}
+
+int extraCutLength(RecordRow extra, int? size) {
+  if (size == null) {
+    throw const RuleError('Cut lengths require a 6 m stock material.');
+  }
+  final length = stockCutLength(input(extra, 'cutLength').trim(), size);
+  if ((extra['panel'] as int? ?? 0) == 0) {
+    throw const RuleError(stockCutPanelError);
+  }
+  return length;
+}
+
 void validateOpening(RecordRow draft, String key, int expected) {
   final width = key == 'openingWidth';
   final label = width ? 'opening width' : 'opening height';
@@ -292,16 +318,14 @@ class Costing {
     }
 
     void stockLine(String code, int size, List<List<StockCut>> bars) {
-      final weights = List.filled(panels.length + 1, 0);
-      final owners = <int>{};
+      final weights = List.filled(panels.length, 0);
       for (final cut in bars.expand((bar) => bar)) {
-        owners.add(cut.panel);
-        weights[cut.panel] += cut.millimetres;
+        weights[cut.panel - 1] += cut.millimetres;
       }
       line(
         code,
         bars.length * 1000,
-        owners.length == 1 ? owners.single : 0,
+        panels.length == 1 ? 1 : 0,
         weights: weights,
         stockSize: size,
         bars: bars,
@@ -404,15 +428,18 @@ class Costing {
         final reserved = input(adjust, code).trim();
         if (reserved == 'omit') continue;
         final size = standardStockLengths[code]!;
+        final material = materials[code];
+        if (material != null) validateStockMaterial(material, size);
         if (legacySample) {
           part(code, code, (w + size - 1) ~/ size * 1000);
           continue;
         }
         final lengths = (p['cuts'] as RecordRow?) ?? const <String, Object?>{};
         final specified = input(lengths, code).trim();
-        final length = specified.isEmpty
-            ? w
-            : stockCutLength(specified, size, '${partNames[code]} cut length');
+        if (specified.isNotEmpty) {
+          throw RuleError('Panel ${i + 1}: $standardCutWidthError');
+        }
+        final length = w;
         joinsStock = joinsStock || length > size;
         final counts = p['cutCounts'] as RecordRow? ?? const {};
         final requested = input(counts, code).trim();
@@ -485,11 +512,12 @@ class Costing {
       final material = materials[code];
       final size = material == null ? null : stockLength(material);
       final cut = input(extra, 'cutLength').trim();
-      if (size != null && cut.isNotEmpty) {
+      if (size != null) validateStockMaterial(material!, size);
+      if (cut.isNotEmpty) {
         if (qty % 1000 != 0) {
           throw const RuleError('Enter a whole number of stock cuts.');
         }
-        final length = stockCutLength(cut, size);
+        final length = extraCutLength(extra, size);
         (stockCuts[code] ??= []).addAll(
           List.filled(qty ~/ 1000, (panel: panel, millimetres: length)),
         );
@@ -508,14 +536,12 @@ class Costing {
       stockLine(entry.key, size, planStock(size, entry.value));
     }
     for (final pooled in pooledAmounts) {
-      final cuts = pooled.weights;
-      final shares = cuts == null ? null : allocateAmount(pooled.amount, cuts);
-      final common = allocateAmount(
-        shares?.first ?? pooled.amount,
-        commonWeights,
+      final shares = allocateAmount(
+        pooled.amount,
+        pooled.weights ?? commonWeights,
       );
-      for (final (index, amount) in common.indexed) {
-        panelMaterials[index] += amount + (shares?[index + 1] ?? 0);
+      for (final (index, amount) in shares.indexed) {
+        panelMaterials[index] += amount;
       }
     }
     if (lines.isEmpty) throw const RuleError('Include at least one material.');

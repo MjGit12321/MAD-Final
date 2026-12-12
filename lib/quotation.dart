@@ -166,9 +166,11 @@ class _QuoteDetailsState extends State<QuoteDetails> {
   ) async {
     try {
       final estimate = await store.estimate(estimateId);
+      final cost = decode(estimate['cost']);
+      final legacyPrices = store.unverifiedWorkPrices(cost).isNotEmpty;
       final bytes = await createPdf(
         quotationDocument(quote, estimate),
-        decode(estimate['cost']),
+        cost,
         revision,
         amount,
         date,
@@ -180,17 +182,31 @@ class _QuoteDetailsState extends State<QuoteDetails> {
         MaterialPageRoute(
           builder: (context) => Scaffold(
             appBar: steelAppBar(context, 'Quotation PDF · R$revision'),
-            body: PdfPreview(
-              build: (_) => bytes,
-              pdfFileName: file,
-              canChangeOrientation: false,
-              canChangePageFormat: false,
-              canDebug: false,
-              onError: (_, _) => const Center(
-                child: Text('The PDF preview could not be displayed.'),
-              ),
-              allowPrinting: false,
-              allowSharing: false,
+            body: Column(
+              children: [
+                if (legacyPrices)
+                  const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: RecordLabel(
+                      'Historical PDF · Unverified prices',
+                      tone: LabelTone.warning,
+                    ),
+                  ),
+                Expanded(
+                  child: PdfPreview(
+                    build: (_) => bytes,
+                    pdfFileName: file,
+                    canChangeOrientation: false,
+                    canChangePageFormat: false,
+                    canDebug: false,
+                    onError: (_, _) => const Center(
+                      child: Text('The PDF preview could not be displayed.'),
+                    ),
+                    allowPrinting: false,
+                    allowSharing: false,
+                  ),
+                ),
+              ],
             ),
             bottomNavigationBar: SafeArea(
               child: Padding(
@@ -327,6 +343,7 @@ class _QuoteDetailsState extends State<QuoteDetails> {
         final originalDate = input(quote, 'original_date');
         final current = quote['current'] as int;
         final savedCost = decode(quote['cost']);
+        final legacyPrices = store.unverifiedWorkPrices(savedCost).isNotEmpty;
         final savedAmount = savedCost['quoted'] as int;
         final palette = SteelPalette.of(context);
         return ListView(
@@ -399,6 +416,24 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                 ],
               ),
             ),
+            if (legacyPrices)
+              card(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const RecordLabel(
+                      'Unverified saved prices',
+                      tone: LabelTone.warning,
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(legacyPriceRecovery),
+                    TextButton(
+                      onPressed: () => revise(quote),
+                      child: const Text('Revise estimate'),
+                    ),
+                  ],
+                ),
+              ),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -423,19 +458,21 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                     'revise' => revise(quote),
                     _ => feedback(quote),
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(
                       value: 'feedback',
                       child: Text('Customer feedback'),
                     ),
                     PopupMenuItem(
                       value: 'discount',
-                      child: Text('Apply discount'),
+                      enabled: !legacyPrices,
+                      child: const Text('Apply discount'),
                     ),
-                    PopupMenuItem(
-                      value: 'revise',
-                      child: Text('Revise estimate'),
-                    ),
+                    if (!legacyPrices)
+                      const PopupMenuItem(
+                        value: 'revise',
+                        child: Text('Revise estimate'),
+                      ),
                   ],
                 ),
               ],
