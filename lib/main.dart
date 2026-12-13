@@ -477,6 +477,7 @@ class _WorkspaceState extends State<Workspace> {
       );
     }
     return FloatingActionButton(
+      heroTag: null,
       onPressed: tab == 3
           ? (recordsReady ? () => material() : null)
           : () => setState(() => addExpanded = true),
@@ -494,8 +495,11 @@ class _WorkspaceState extends State<Workspace> {
   }
 
   Widget searchField() {
-    final field = TextField(
-      key: ValueKey('search-$tab'),
+    final field = CollapsibleSearch(
+      key: ValueKey('search-toggle-$tab'),
+      fieldKey: ValueKey('search-$tab'),
+      label: 'Search ${tab == 0 ? 'records' : pages[tab].toLowerCase()}',
+      trailing: tab == 2 ? projectSearchFilter() : null,
       controller: searchController,
       onChanged: (value) => setState(() {
         search = value;
@@ -531,53 +535,39 @@ class _WorkspaceState extends State<Workspace> {
             : null,
       ),
     );
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: tab == 2
-          ? Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: field),
-                const SizedBox(width: 12),
-                PopupMenuButton<int>(
-                  tooltip: 'Filter by project',
-                  enabled: projects.isNotEmpty,
-                  icon: const Icon(Icons.filter_list),
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size(56, 56),
-                    backgroundColor: SteelPalette.action,
-                    foregroundColor: Colors.white,
-                    disabledBackgroundColor: SteelPalette.of(context)
-                        .disabledFill,
-                    disabledForegroundColor: SteelPalette.of(context)
-                        .disabledInk,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  onSelected: (value) => setState(() {
-                    projectFilter = value == 0 ? null : value;
-                    expandedRecordSections.clear();
-                  }),
-                  itemBuilder: (_) => [
-                    CheckedPopupMenuItem(
-                      value: 0,
-                      checked: projectFilter == null,
-                      child: const Text('All projects'),
-                    ),
-                    for (final project in projects)
-                      CheckedPopupMenuItem(
-                        value: project['id'] as int,
-                        checked: projectFilter == project['id'],
-                        child: Text(input(project, 'name')),
-                      ),
-                  ],
-                ),
-              ],
-            )
-          : field,
-    );
+    return Padding(padding: const EdgeInsets.only(bottom: 8), child: field);
   }
+
+  Widget projectSearchFilter() => PopupMenuButton<int>(
+    tooltip: 'Filter by project',
+    enabled: projects.isNotEmpty,
+    icon: const Icon(Icons.filter_list),
+    style: IconButton.styleFrom(
+      minimumSize: const Size(56, 56),
+      backgroundColor: SteelPalette.action,
+      foregroundColor: Colors.white,
+      disabledBackgroundColor: SteelPalette.of(context).disabledFill,
+      disabledForegroundColor: SteelPalette.of(context).disabledInk,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ),
+    onSelected: (value) => setState(() {
+      projectFilter = value == 0 ? null : value;
+      expandedRecordSections.clear();
+    }),
+    itemBuilder: (_) => [
+      CheckedPopupMenuItem(
+        value: 0,
+        checked: projectFilter == null,
+        child: const Text('All projects'),
+      ),
+      for (final project in projects)
+        CheckedPopupMenuItem(
+          value: project['id'] as int,
+          checked: projectFilter == project['id'],
+          child: Text(input(project, 'name')),
+        ),
+    ],
+  );
 
   bool pendingQuote(RecordRow row) => input(row, 'status') != 'Approved';
 
@@ -1087,10 +1077,16 @@ class _WorkspaceState extends State<Workspace> {
       if (projects.isEmpty)
         Text(
           customers.isEmpty
-              ? 'Add a customer to enable Add project.'
-              : 'Create a project to enable new quotations.',
+              ? 'No projects yet. Add a customer to enable Add project.'
+              : 'No projects yet. Create one to start a quotation.',
         ),
       heading(context, 'Customers'),
+      if (customers.isEmpty)
+        card(
+          const Text(
+            'No customers yet. Add a customer using the button above.',
+          ),
+        ),
       ...customers
           .where((row) => matches(row, ['name', 'email', 'phone']))
           .map(
@@ -1602,7 +1598,9 @@ class _WorkspaceState extends State<Workspace> {
           : null,
     ),
     floatingActionButton:
-        hasFloatingAdd && MediaQuery.viewInsetsOf(context).bottom == 0
+        hasFloatingAdd &&
+            recordsReady &&
+            MediaQuery.viewInsetsOf(context).bottom == 0
         ? floatingAdd()
         : null,
     floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,

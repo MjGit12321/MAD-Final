@@ -486,6 +486,8 @@ void main() {
         find.byKey(const ValueKey('material-BARS-SQUARE-05')),
         findsNothing,
       );
+      await tester.tap(find.byTooltip('Search materials'));
+      await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const ValueKey('search-3')), 'square');
       await tester.pumpAndSettle();
       expect(find.text('No matching materials.'), findsOneWidget);
@@ -633,6 +635,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Search projects'));
+        await tester.pumpAndSettle();
         await tester.enterText(
           find.widgetWithText(TextField, 'Search projects'),
           'West Harbor',
@@ -642,6 +646,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text(longName).hitTestable(), findsOneWidget);
         await tester.tap(find.text(longName));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Search quotations'));
         await tester.pumpAndSettle();
         final searchField = find.widgetWithText(TextField, 'Search quotations');
         final projectFilter = find.byTooltip('Filter by project');
@@ -904,6 +910,11 @@ Future<void> _startProjectQuotation(
   );
   tester.state<ScrollableState>(_pageScroll).position.jumpTo(0);
   await tester.pumpAndSettle();
+  final searchToggle = find.byTooltip('Search projects');
+  if (searchToggle.evaluate().isNotEmpty) {
+    await tester.tap(searchToggle);
+    await tester.pumpAndSettle();
+  }
   await tester.enterText(
     find.widgetWithText(TextField, 'Search projects'),
     projectName,

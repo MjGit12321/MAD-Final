@@ -24,6 +24,8 @@ Projects groups customer/company, address, contact details, the latest linked qu
 
 Quotation details keeps Preview PDF as the primary action, with Print / Save PDF, Share PDF, feedback, revisions, and discounts under More. Saved cost totals stay visible; material groups and stock cut plans expand separately. Price warnings depend on the selected saved estimate, and historical PDF actions retain their revision amounts.
 
+Search fields open from a search icon and close using the X control. Closing search clears its query. The quotation project filter remains beside search. The estimate editor keeps Add extra material in a floating control and scrolls to a newly added extra. Project creation retains the two visible orange buttons.
+
 ## Main workflow
 
 1. Add a customer with a valid phone number, then create a project. Projects provides both buttons above the records; Dashboard and Quotes offer them through the expandable **+** menu.

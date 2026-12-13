@@ -38,6 +38,114 @@ Widget card(Widget child) => Card(
   child: Padding(padding: const EdgeInsets.all(16), child: child),
 );
 
+class CollapsibleSearch extends StatefulWidget {
+  const CollapsibleSearch({
+    super.key,
+    required this.label,
+    required this.onChanged,
+    this.leading,
+    this.trailing,
+    this.controller,
+    this.fieldKey,
+    this.decoration,
+  });
+
+  final String label;
+  final ValueChanged<String> onChanged;
+  final Widget? leading, trailing;
+  final TextEditingController? controller;
+  final Key? fieldKey;
+  final InputDecoration? decoration;
+
+  @override
+  State<CollapsibleSearch> createState() => _CollapsibleSearchState();
+}
+
+class _CollapsibleSearchState extends State<CollapsibleSearch>
+    with AutomaticKeepAliveClientMixin<CollapsibleSearch> {
+  final _fieldFocus = FocusNode();
+  bool _expanded = false;
+
+  @override
+  bool get wantKeepAlive => _expanded;
+
+  void _setExpanded(bool expanded) {
+    setState(() => _expanded = expanded);
+    updateKeepAlive();
+    if (expanded) {
+      _fieldFocus.requestFocus();
+    } else {
+      _fieldFocus.unfocus();
+      widget.controller?.clear();
+      widget.onChanged('');
+    }
+  }
+
+  @override
+  void dispose() {
+    _fieldFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (widget.leading case final leading?)
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: leading,
+                ),
+              ),
+            IconButton.outlined(
+              tooltip: _expanded ? 'Close search' : widget.label,
+              icon: Icon(_expanded ? Icons.close : Icons.search),
+              onPressed: () => _setExpanded(!_expanded),
+            ),
+            if (!_expanded && widget.trailing != null) ...[
+              const SizedBox(width: 12),
+              widget.trailing!,
+            ],
+          ],
+        ),
+        if (_expanded) ...[
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  key: widget.fieldKey,
+                  controller: widget.controller,
+                  focusNode: _fieldFocus,
+                  textInputAction: TextInputAction.search,
+                  onChanged: widget.onChanged,
+                  decoration:
+                      widget.decoration ??
+                      InputDecoration(
+                        labelText: widget.label,
+                        prefixIcon: const Icon(Icons.search),
+                      ),
+                ),
+              ),
+              if (widget.trailing case final trailing?) ...[
+                const SizedBox(width: 12),
+                trailing,
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 AppBar steelAppBar(
   BuildContext context,
   String title, {
