@@ -148,6 +148,7 @@ class _WorkspaceState extends State<Workspace> {
   int tab = 0;
   int? projectFilter;
   String search = '';
+  int searchGeneration = 0;
   late Future<void> loading;
   SteelStore get store => widget.store;
 
@@ -182,6 +183,7 @@ class _WorkspaceState extends State<Workspace> {
     setState(() {
       tab = value;
       search = '';
+      searchGeneration++;
       projectFilter = project;
     });
   }
@@ -380,40 +382,58 @@ class _WorkspaceState extends State<Workspace> {
     if (result == true && mounted) await reload();
   }
 
-  Widget newQuotation() => IconButton.filled(
-    onPressed: edit,
-    icon: const Icon(Icons.add),
-    tooltip: 'New Quotation',
-    style: IconButton.styleFrom(
-      minimumSize: const Size.square(52),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      elevation: 3,
-      shadowColor: SteelPalette.of(context).shadow,
+  Widget? addActions() => switch (tab) {
+    0 || 2 => FloatingActionButton(
+      heroTag: null,
+      onPressed: edit,
+      tooltip: 'New Quotation',
+      child: const Icon(Icons.add),
+    ),
+    1 => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        FloatingActionButton(
+          heroTag: null,
+          onPressed: customer,
+          backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+          foregroundColor: Theme.of(context).colorScheme.onPrimaryContainer,
+          tooltip: 'Add customer',
+          child: const Icon(Icons.person_add_alt),
+        ),
+        SizedBox(
+          height: 28,
+          child: VerticalDivider(
+            width: 16,
+            thickness: 1,
+            color: SteelPalette.of(context).controlBorder,
+          ),
+        ),
+        FloatingActionButton(
+          heroTag: null,
+          onPressed: project,
+          tooltip: 'Add project',
+          child: const Icon(Icons.create_new_folder_outlined),
+        ),
+      ],
+    ),
+    3 => FloatingActionButton(
+      heroTag: null,
+      onPressed: material,
+      tooltip: 'Add material',
+      child: const Icon(Icons.add),
+    ),
+    _ => null,
+  };
+
+  Widget searchField() => Padding(
+    padding: EdgeInsets.only(bottom: tab == 2 ? 16 : 8),
+    child: CollapsibleSearch(
+      key: ValueKey(searchGeneration),
+      label: 'Search ${tab == 0 ? 'records' : pages[tab].toLowerCase()}',
+      onChanged: (value) => setState(() => search = value),
+      leading: workspaceLabel(),
     ),
   );
-
-  Widget searchField() {
-    final field = TextField(
-      key: ValueKey('search-$tab'),
-      onChanged: (value) => setState(() => search = value),
-      decoration: InputDecoration(
-        labelText: 'Search ${tab == 0 ? 'records' : pages[tab].toLowerCase()}',
-        prefixIcon: const Icon(Icons.search),
-      ),
-    );
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: tab == 0 || tab == 2
-          ? Row(
-              children: [
-                Expanded(child: field),
-                const SizedBox(width: 8),
-                newQuotation(),
-              ],
-            )
-          : field,
-    );
-  }
 
   List<Widget> dashboard() {
     final searching = search.trim().isNotEmpty;
@@ -431,7 +451,6 @@ class _WorkspaceState extends State<Workspace> {
     );
     return [
       dashboardSummary(),
-      searchField(),
       heading(context, searching ? 'Matching quotations' : 'Recent quotations'),
       if (matchingQuotes.isEmpty)
         card(
@@ -482,8 +501,6 @@ class _WorkspaceState extends State<Workspace> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          workspaceLabel(),
-          const SizedBox(height: 10),
           LayoutBuilder(
             builder: (context, constraints) {
               final compact =
@@ -660,30 +677,18 @@ class _WorkspaceState extends State<Workspace> {
   );
 
   List<Widget> projectPage() => [
-    Wrap(
-      spacing: 10,
-      runSpacing: 8,
-      children: [
-        FilledButton.icon(
-          onPressed: project,
-          icon: const Icon(Icons.create_new_folder_outlined),
-          label: const Text('Add project'),
-        ),
-        OutlinedButton.icon(
-          onPressed: customer,
-          icon: const Icon(Icons.person_add_alt),
-          label: const Text('Add customer'),
-        ),
-      ],
-    ),
     heading(context, 'Project records'),
     ...projects
         .where(
           (row) => matches(row, ['name', 'customer', 'company', 'address']),
         )
         .map(projectTile),
-    if (projects.isEmpty) const Text('Add a customer, then create a project.'),
+    if (projects.isEmpty) card(const Text('No projects yet.')),
     heading(context, 'Customers'),
+    if (customers.isEmpty)
+      card(
+        const Text('No customers yet. Tap the add customer icon to add one.'),
+      ),
     ...customers
         .where((row) => matches(row, ['name', 'email', 'phone']))
         .map(
@@ -796,14 +801,6 @@ class _WorkspaceState extends State<Workspace> {
       }
     }
     return [
-      Align(
-        alignment: Alignment.centerLeft,
-        child: FilledButton.icon(
-          onPressed: material,
-          icon: const Icon(Icons.add),
-          label: const Text('Add material'),
-        ),
-      ),
       heading(context, 'Material catalog'),
       if (grouped.isEmpty) card(const Text('No matching materials.')),
       for (final group in grouped.entries) ...[
@@ -928,72 +925,81 @@ class _WorkspaceState extends State<Workspace> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: steelAppBar(context, pages[tab]),
-    body: FutureBuilder<void>(
-      future: loading,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return Center(
-            child: FilledButton(
-              onPressed: () => setState(() => loading = reload()),
-              child: const Text('Retry loading workspace'),
-            ),
-          );
-        }
-        return RefreshIndicator(
-          onRefresh: reload,
-          child: ListView(
-            key: PageStorageKey(tab),
-            physics: const AlwaysScrollableScrollPhysics(),
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.all(16),
-            children: [
-              if (tab != 0) ...[
-                Align(alignment: Alignment.centerLeft, child: workspaceLabel()),
-                const SizedBox(height: 10),
-              ],
-              if (tab != 0 && tab != 4) searchField(),
-              ...switch (tab) {
-                0 => dashboard(),
-                1 => projectPage(),
-                2 => records(),
-                3 => catalog(),
-                _ => settings(),
-              },
-            ],
-          ),
-        );
-      },
+  Widget build(BuildContext context) => FutureBuilder<void>(
+    future: loading,
+    builder: (context, snapshot) {
+      final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+      final ready =
+          snapshot.connectionState == ConnectionState.done &&
+          !snapshot.hasError;
+      final actions = ready && !keyboardOpen ? addActions() : null;
+      return Scaffold(
+        appBar: steelAppBar(context, pages[tab]),
+        floatingActionButton: actions,
+        body: workspaceBody(snapshot, actions != null),
+        bottomNavigationBar: keyboardOpen ? null : workspaceNavigation(),
+      );
+    },
+  );
+
+  Widget workspaceBody(AsyncSnapshot<void> snapshot, bool hasAddActions) {
+    if (snapshot.connectionState != ConnectionState.done) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (snapshot.hasError) {
+      return Center(
+        child: FilledButton(
+          onPressed: () => setState(() => loading = reload()),
+          child: const Text('Retry loading workspace'),
+        ),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: reload,
+      child: ListView(
+        key: PageStorageKey(tab),
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: EdgeInsets.fromLTRB(16, 16, 16, hasAddActions ? 88 : 16),
+        children: [
+          if (tab != 4)
+            searchField()
+          else ...[
+            Align(alignment: Alignment.centerLeft, child: workspaceLabel()),
+            const SizedBox(height: 10),
+          ],
+          ...switch (tab) {
+            0 => dashboard(),
+            1 => projectPage(),
+            2 => records(),
+            3 => catalog(),
+            _ => settings(),
+          },
+        ],
+      ),
+    );
+  }
+
+  Widget workspaceNavigation() => DecoratedBox(
+    decoration: BoxDecoration(
+      gradient: SteelPalette.of(context).navigationGradient,
+      border: Border(
+        top: BorderSide(color: SteelPalette.of(context).navigationBorder),
+      ),
     ),
-    bottomNavigationBar: MediaQuery.viewInsetsOf(context).bottom > 0
-        ? null
-        : DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: SteelPalette.of(context).navigationGradient,
-              border: Border(
-                top: BorderSide(
-                  color: SteelPalette.of(context).navigationBorder,
-                ),
-              ),
-            ),
-            child: NavigationBar(
-              selectedIndex: tab,
-              onDestinationSelected: go,
-              destinations: [
-                for (final item in [
-                  (Icons.dashboard_outlined, 'Dashboard'),
-                  (Icons.folder_outlined, 'Projects'),
-                  (Icons.description_outlined, 'Quotes'),
-                  (Icons.inventory_2_outlined, 'Materials'),
-                  (Icons.settings_outlined, 'Settings'),
-                ])
-                  NavigationDestination(icon: Icon(item.$1), label: item.$2),
-              ],
-            ),
-          ),
+    child: NavigationBar(
+      selectedIndex: tab,
+      onDestinationSelected: go,
+      destinations: [
+        for (final item in [
+          (Icons.dashboard_outlined, 'Dashboard'),
+          (Icons.folder_outlined, 'Projects'),
+          (Icons.description_outlined, 'Quotes'),
+          (Icons.inventory_2_outlined, 'Materials'),
+          (Icons.settings_outlined, 'Settings'),
+        ])
+          NavigationDestination(icon: Icon(item.$1), label: item.$2),
+      ],
+    ),
   );
 }

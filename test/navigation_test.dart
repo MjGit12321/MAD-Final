@@ -55,7 +55,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Add customer'));
+    final emptyCustomers = find.textContaining('No customers yet.');
+    expect(emptyCustomers, findsOneWidget);
+    expect(find.text('No projects yet.'), findsOneWidget);
+    await tester.tap(find.byTooltip('Add customer'));
     await tester.pumpAndSettle();
     const phoneNumber = '+63 917 123 4567';
     const emailAddress = 'customer@example.com';
@@ -84,6 +87,8 @@ void main() {
       expect(record['phone'], phoneNumber);
       expect(record['email'], emailAddress);
     });
+    expect(emptyCustomers, findsNothing);
+    expect(find.text('No projects yet.'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -119,6 +124,69 @@ void main() {
     expect(find.text('Harbor Crumb Storefront - Quotation 1'), findsOneWidget);
     expect(find.byTooltip('New Quotation'), findsOneWidget);
     expect(find.text('New Quotation'), findsNothing);
+    expect(find.byTooltip('Search records'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Search records'), findsNothing);
+    final recordSearch = tester.getRect(find.byTooltip('Search records'));
+    expect(recordSearch.right, closeTo(390 - 16, 1));
+    expect(
+      recordSearch.top,
+      greaterThan(tester.getRect(find.byType(AppBar)).bottom),
+    );
+    expect(
+      recordSearch.center.dy,
+      closeTo(tester.getCenter(find.text('Work records')).dy, 1),
+    );
+
+    await tester.tap(find.widgetWithText(NavigationDestination, 'Quotes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Search quotations'));
+    await tester.pumpAndSettle();
+    final quoteSearch = find.widgetWithText(TextField, 'Search quotations');
+    final projectFilter = find.widgetWithText(
+      DropdownButtonFormField<int>,
+      'Filter by project',
+    );
+    expect(
+      tester.getRect(projectFilter).top - tester.getRect(quoteSearch).bottom,
+      closeTo(16, 1),
+    );
+
+    await tester.tap(find.widgetWithText(NavigationDestination, 'Materials'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Search materials'), findsNothing);
+    expect(
+      tester.getRect(find.byTooltip('Search materials')).right,
+      closeTo(390 - 16, 1),
+    );
+    await tester.tap(find.byTooltip('Search materials'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Search materials'),
+      'no matching item',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('No matching materials.'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close search'));
+    await tester.pumpAndSettle();
+    expect(find.text('No matching materials.'), findsNothing);
+    final addMaterial = find.byTooltip('Add material');
+    expect(find.text('Add material'), findsNothing);
+    final materialButtonBounds = tester.getRect(addMaterial);
+    expect(materialButtonBounds.right, closeTo(390 - 16, 1));
+    expect(
+      materialButtonBounds.bottom,
+      lessThan(tester.getTopLeft(find.byType(NavigationBar)).dy),
+    );
+    final catalogScroll = tester.state<ScrollableState>(_pageScroll);
+    await tester.drag(_pageScroll, const Offset(0, -580));
+    await tester.pumpAndSettle();
+    expect(catalogScroll.position.pixels, greaterThan(0));
+    expect(tester.getRect(addMaterial), materialButtonBounds);
+    await tester.tap(addMaterial);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Material name'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
 
     await tester.tap(
       find.descendant(
@@ -126,6 +194,29 @@ void main() {
         matching: find.text('Projects'),
       ),
     );
+    await tester.pumpAndSettle();
+    final addProject = find.byTooltip('Add project');
+    final addCustomer = find.byTooltip('Add customer');
+    expect(find.text('Add project'), findsNothing);
+    expect(find.text('Add customer'), findsNothing);
+    final projectSearch = tester.getRect(find.byTooltip('Search projects'));
+    expect(projectSearch.right, closeTo(390 - 16, 1));
+    expect(
+      projectSearch.center.dy,
+      closeTo(tester.getCenter(find.text('Work records')).dy, 1),
+    );
+    final divider = tester.getRect(find.byType(VerticalDivider));
+    final projectButton = tester.getRect(addProject);
+    final customerButton = tester.getRect(addCustomer);
+    expect(projectButton.center.dy, customerButton.center.dy);
+    expect(
+      divider.center.dx,
+      inExclusiveRange(customerButton.right, projectButton.left),
+    );
+    await tester.tap(addProject);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Project name'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     final harborActions = find.descendant(
       of: find.ancestor(
@@ -147,6 +238,8 @@ void main() {
     await tester.tap(find.text('Harbor Crumb Storefront'));
     await tester.pumpAndSettle();
     expect(find.text('Saved quotations'), findsOneWidget);
+    expect(find.byTooltip('Search quotations'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Search quotations'), findsNothing);
     expect(find.text('Workshop draft'), findsNothing);
     await tester.tap(find.byTooltip('New Quotation'));
     await tester.pumpAndSettle();
@@ -170,6 +263,47 @@ void main() {
     await tester.tap(find.byTooltip('Omit Bottom bar'));
     await tester.pumpAndSettle();
     expect(find.text('Omitted'), findsOneWidget);
+    final height = find.widgetWithText(TextFormField, 'Height (m)');
+    final width = find.widgetWithText(TextFormField, 'Width (m)');
+    await tester.ensureVisible(height);
+    await tester.enterText(height, '2');
+    await tester.ensureVisible(width);
+    await tester.enterText(width, '3');
+    await tester.tap(find.text('Continue to Costs'));
+    await tester.pumpAndSettle();
+    final extraButton = find.widgetWithText(
+      FloatingActionButton,
+      'Add extra material',
+    );
+    final extraButtonBounds = tester.getRect(extraButton);
+    await tester.drag(_pageScroll, const Offset(0, -350));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(extraButton), extraButtonBounds);
+    await tester.tap(extraButton);
+    await tester.pumpAndSettle();
+    final pickerSearch = find.widgetWithText(TextField, 'Search materials');
+    expect(pickerSearch, findsNothing);
+    expect(
+      tester.getRect(find.byTooltip('Search materials')).right,
+      closeTo(390 - 16, 1),
+    );
+    await tester.tap(find.byTooltip('Search materials'));
+    await tester.pumpAndSettle();
+    await tester.enterText(pickerSearch, 'no matching item');
+    await tester.pumpAndSettle();
+    expect(find.text('No matching materials.'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close search'));
+    await tester.pumpAndSettle();
+    expect(find.text('No matching materials.'), findsNothing);
+    await tester.tap(find.byTooltip('Search materials'));
+    await tester.pumpAndSettle();
+    await tester.enterText(pickerSearch, 'BOTTOM');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Bottom bar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bottom bar').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Back'));
+    await tester.pumpAndSettle();
     final panelCount = find.widgetWithText(
       DropdownButtonFormField<int>,
       'Number of panels',
@@ -184,7 +318,6 @@ void main() {
     expect(find.text('Opening width (m)'), findsOneWidget);
     expect(find.text('Opening height (m)'), findsOneWidget);
 
-    final height = find.widgetWithText(TextFormField, 'Height (m)');
     await tester.ensureVisible(height);
     await tester.enterText(height, '2');
     await tester.ensureVisible(find.text('Panel 5'));
@@ -273,10 +406,16 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.enterText(
-          find.widgetWithText(TextField, 'Search projects'),
-          'West Harbor',
+        final search = find.widgetWithText(TextField, 'Search projects');
+        expect(search, findsNothing);
+        await tester.tap(find.byTooltip('Search projects'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(search).focusNode?.hasFocus, isTrue);
+        expect(
+          tester.getRect(search).top,
+          greaterThan(tester.getRect(find.byTooltip('Close search')).bottom),
         );
+        await tester.enterText(search, 'West Harbor');
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text(longName));
         await tester.pumpAndSettle();

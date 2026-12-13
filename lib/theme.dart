@@ -194,6 +194,11 @@ ThemeData steelTheme(Brightness brightness) {
       selectionColor: palette.focus.withValues(alpha: .30),
       selectionHandleColor: palette.focus,
     ),
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+      backgroundColor: scheme.primary,
+      foregroundColor: scheme.onPrimary,
+      shape: buttonShape,
+    ),
     filledButtonTheme: FilledButtonThemeData(
       style:
           FilledButton.styleFrom(

@@ -465,7 +465,18 @@ class _QuoteEditorState extends State<QuoteEditor> {
       ),
     );
     if (chosen != null && mounted) {
-      setState(() => extras.add({'code': chosen, 'qty': '1', 'panel': 0}));
+      final extra = <String, Object?>{'code': chosen, 'qty': '1', 'panel': 0};
+      setState(() => extras.add(extra));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final target = GlobalObjectKey(extra).currentContext;
+        if (target != null) {
+          Scrollable.ensureVisible(
+            target,
+            alignment: .15,
+            duration: const Duration(milliseconds: 200),
+          );
+        }
+      });
     }
   }
 
@@ -866,14 +877,6 @@ class _QuoteEditorState extends State<QuoteEditor> {
   List<Widget> costInputs() => [
     heading(context, 'Requested extras'),
     for (final (index, extra) in extras.indexed) extraInputs(extra, index),
-    Align(
-      alignment: Alignment.centerLeft,
-      child: OutlinedButton.icon(
-        onPressed: addExtra,
-        icon: const Icon(Icons.add),
-        label: const Text('Add extra material'),
-      ),
-    ),
     heading(context, 'Costs and markup'),
     card(
       Column(
@@ -895,7 +898,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
     final assigned = extra['panel'] as int? ?? 0;
     final cut = input(extra, 'cutLength').trim();
     return KeyedSubtree(
-      key: ObjectKey(extra),
+      key: GlobalObjectKey(extra),
       child: card(
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1000,6 +1003,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
       (row) => row['id'] == form['project'],
     );
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final showAddExtra = step == _EditorStep.costs && !keyboardOpen;
     final palette = SteelPalette.of(context);
     return PopScope<int>(
       canPop: false,
@@ -1007,6 +1011,14 @@ class _QuoteEditorState extends State<QuoteEditor> {
         if (!didPop) leaveEditor();
       },
       child: Scaffold(
+        floatingActionButton: showAddExtra
+            ? FloatingActionButton.extended(
+                heroTag: null,
+                onPressed: busy ? null : addExtra,
+                icon: const Icon(Icons.add),
+                label: const Text('Add extra material'),
+              )
+            : null,
         appBar: steelAppBar(
           context,
           editing
@@ -1029,7 +1041,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
           child: SingleChildScrollView(
             controller: scroll,
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.fromLTRB(16, 16, 16, showAddExtra ? 88 : 16),
             child: Column(
               key: ValueKey((generation, step)),
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1281,11 +1293,8 @@ class _ExtraPickerState extends State<_ExtraPicker> {
       padding: const EdgeInsets.all(16),
       child: Column(
         children: [
-          TextField(
-            decoration: const InputDecoration(
-              labelText: 'Search materials',
-              prefixIcon: Icon(Icons.search),
-            ),
+          CollapsibleSearch(
+            label: 'Search materials',
             onChanged: (value) =>
                 setState(() => search = value.toLowerCase().trim()),
           ),
