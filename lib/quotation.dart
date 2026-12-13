@@ -76,7 +76,8 @@ class _QuoteDetailsState extends State<QuoteDetails> {
         ),
       );
     } catch (failure) {
-      if (mounted) notify(context, failureMessage(failure));
+      if (mounted)
+        notify(context, failureMessage(failure), tone: AppModalTone.error);
     }
   }
 
@@ -112,13 +113,13 @@ class _QuoteDetailsState extends State<QuoteDetails> {
     );
     if (saved == true && mounted) {
       refresh();
-      notify(context, 'Discount revision saved.');
+      notify(context, 'Discount revision saved.', tone: AppModalTone.success);
     }
   }
 
   Future<void> feedback(RecordRow quote) async {
     final current = input(quote, 'status');
-    var selection = current == revisedStatus ? statuses.first : current;
+    var selection = statuses.contains(current) ? current : statuses.first;
     final saved = await entryDialog<bool>(
       context,
       'Record customer feedback',
@@ -130,11 +131,15 @@ class _QuoteDetailsState extends State<QuoteDetails> {
       header: StatefulBuilder(
         builder: (_, change) => select('Status', selection, {
           for (final status in statuses)
-            if (status != revisedStatus) status: status,
+            if (status != revisedStatus || current == revisedStatus)
+              status: status,
         }, (value) => change(() => selection = value)),
       ),
     );
-    if (saved == true && mounted) refresh();
+    if (saved == true && mounted) {
+      refresh();
+      notify(context, 'Feedback saved.', tone: AppModalTone.success);
+    }
   }
 
   Future<void> revise(RecordRow quote) async {
@@ -152,13 +157,17 @@ class _QuoteDetailsState extends State<QuoteDetails> {
           ),
         ),
       );
-      if (saved != null && mounted) refresh();
+      if (saved != null && mounted) {
+        refresh();
+        notify(context, 'Revision saved.', tone: AppModalTone.success);
+      }
     } catch (failure) {
-      if (mounted) notify(context, failureMessage(failure));
+      if (mounted)
+        notify(context, failureMessage(failure), tone: AppModalTone.error);
     }
   }
 
-  Future<(Uint8List, String, bool)> pdfDocument(
+  Future<(Uint8List, String)> pdfDocument(
     RecordRow quote,
     int estimateId,
     int revision,
@@ -175,11 +184,7 @@ class _QuoteDetailsState extends State<QuoteDetails> {
       date,
       sample: widget.sample,
     );
-    return (
-      bytes,
-      'Joss-Steel-Q${quote['id']}-R$revision.pdf',
-      store.unverifiedWorkPrices(cost).isNotEmpty,
-    );
+    return (bytes, 'Joss-Steel-Q${quote['id']}-R$revision.pdf');
   }
 
   Future<void> exportPdf(
@@ -190,7 +195,7 @@ class _QuoteDetailsState extends State<QuoteDetails> {
     if (documentBusy) return;
     setState(() => documentBusy = true);
     try {
-      final (bytes, file, _) = await pdfDocument(
+      final (bytes, file) = await pdfDocument(
         quote,
         quote['estimate_id'] as int,
         quote['revision'] as int,
@@ -217,6 +222,7 @@ class _QuoteDetailsState extends State<QuoteDetails> {
           share
               ? 'The PDF could not be shared.'
               : 'The PDF could not be saved or printed.',
+          tone: AppModalTone.error,
         );
       }
     } finally {
@@ -234,7 +240,7 @@ class _QuoteDetailsState extends State<QuoteDetails> {
     if (documentBusy) return;
     setState(() => documentBusy = true);
     try {
-      final (bytes, file, legacyPrices) = await pdfDocument(
+      final (bytes, file) = await pdfDocument(
         quote,
         estimateId,
         revision,
@@ -244,16 +250,13 @@ class _QuoteDetailsState extends State<QuoteDetails> {
       if (!mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
-          builder: (_) => _QuotationPdfPage(
-            bytes: bytes,
-            file: file,
-            revision: revision,
-            legacyPrices: legacyPrices,
-          ),
+          builder: (_) =>
+              _QuotationPdfPage(bytes: bytes, file: file, revision: revision),
         ),
       );
     } catch (failure) {
-      if (mounted) notify(context, failureMessage(failure));
+      if (mounted)
+        notify(context, failureMessage(failure), tone: AppModalTone.error);
     } finally {
       if (mounted) setState(() => documentBusy = false);
     }
@@ -409,7 +412,6 @@ class _QuoteDetailsState extends State<QuoteDetails> {
         final originalDate = input(quote, 'original_date');
         final current = quote['current'] as int;
         final savedCost = decode(quote['cost']);
-        final unverified = store.unverifiedWorkPrices(savedCost).isNotEmpty;
         final date = history.isEmpty
             ? originalDate
             : input(history.first, 'created');
@@ -425,16 +427,35 @@ class _QuoteDetailsState extends State<QuoteDetails> {
           children: [
             quotationActions(quote, date),
             const SizedBox(height: 12),
-            card(
-              Column(
+            Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: palette.navy,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Current quotation amount',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: palette.secondary,
-                    ),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.payments_outlined,
+                        color: SteelPalette.navigationAccent,
+                        size: 24,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Current quotation amount',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: SteelPalette.navigationSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
+                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 12,
                     runSpacing: 4,
@@ -444,6 +465,8 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                         peso(current),
                         style: theme.textTheme.titleLarge?.copyWith(
                           fontWeight: FontWeight.w800,
+                          fontSize: 28,
+                          color: SteelPalette.onNavigation,
                         ),
                       ),
                       QuotationStatusButton(
@@ -459,41 +482,6 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                 ],
               ),
             ),
-            if (unverified)
-              Container(
-                margin: const EdgeInsets.only(bottom: 14),
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: palette.selected,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: palette.warmBorder),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.warning_amber_outlined,
-                          size: 20,
-                          color: palette.amberInk,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Unverified saved prices',
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: palette.amberInk,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(legacyPriceRecovery),
-                  ],
-                ),
-              ),
             card(
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -541,6 +529,22 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                       ),
                     ),
                   ],
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      TextButton(
+                        onPressed: documentBusy ? null : () => feedback(quote),
+                        child: const Text('Customer feedback'),
+                      ),
+                      TextButton(
+                        onPressed: documentBusy || current <= 0
+                            ? null
+                            : () => discount(quote),
+                        child: const Text('Apply discount'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -618,13 +622,11 @@ class _QuotationPdfPage extends StatefulWidget {
     required this.bytes,
     required this.file,
     required this.revision,
-    required this.legacyPrices,
   });
 
   final Uint8List bytes;
   final String file;
   final int revision;
-  final bool legacyPrices;
 
   @override
   State<_QuotationPdfPage> createState() => _QuotationPdfPageState();
@@ -656,6 +658,7 @@ class _QuotationPdfPageState extends State<_QuotationPdfPage> {
           share
               ? 'The PDF could not be shared.'
               : 'The PDF could not be saved or printed.',
+          tone: AppModalTone.error,
         );
       }
     } finally {
@@ -670,19 +673,11 @@ class _QuotationPdfPageState extends State<_QuotationPdfPage> {
       appBar: AppBar(title: Text('PDF preview · R${widget.revision}')),
       body: Column(
         children: [
-          if (widget.legacyPrices)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text(
-                'Historical PDF · Unverified prices',
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: palette.amberInk),
-              ),
-            ),
           Expanded(
             child: PdfPreview(
               build: (_) => widget.bytes,
               pdfFileName: widget.file,
+              initialPageFormat: PdfPageFormat.a4,
               useActions: false,
               allowPrinting: false,
               allowSharing: false,
@@ -716,6 +711,13 @@ class _QuotationPdfPageState extends State<_QuotationPdfPage> {
               builder: (context, constraints) {
                 final share = Builder(
                   builder: (buttonContext) => OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: appControlMinSize,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
+                      ),
+                    ),
                     onPressed: busy
                         ? null
                         : () {
@@ -733,6 +735,13 @@ class _QuotationPdfPageState extends State<_QuotationPdfPage> {
                   ),
                 );
                 final save = FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    minimumSize: appControlMinSize,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 12,
+                    ),
+                  ),
                   onPressed: busy ? null : () => export(share: false),
                   icon: const Icon(Icons.print_outlined, size: 20),
                   label: const Text('Print / Save'),
@@ -782,9 +791,10 @@ Future<Uint8List> createPdf(
       logoAsset.lengthInBytes,
     ),
   );
+  final business = quote['business'] as RecordRow? ?? defaultBusinessProfile;
   final document = pdf.Document(
     title: input(quote, 'name'),
-    author: 'Joss Steel Fabrication Services',
+    author: input(business, 'name'),
     theme: pdf.ThemeData.withFont(
       base: pdf.Font.ttf(regular),
       bold: pdf.Font.ttf(bold),
@@ -797,201 +807,455 @@ Future<Uint8List> createPdf(
   final control =
       'Q-${originalDate?.year ?? '----'}-${input(quote, 'id').padLeft(3, '0')}';
   final measurements = (cost['measurements'] as List).cast<String>();
-  final prices = panelPrices(cost, amount);
-  final navy = PdfColor.fromInt(0xff172230);
-  final rule = PdfColor.fromInt(0xffc8d3e0);
-  final inset = PdfColor.fromInt(0xffe4edf8);
+  final allocated = panelPrices(cost, amount);
+  // Older single-panel estimates predate saved panel weights. Their complete
+  // saved quotation amount belongs to that one panel; do not recalculate it.
+  final prices = allocated.isEmpty && measurements.length == 1
+      ? [amount]
+      : allocated;
+  if (measurements.length != prices.length ||
+      prices.fold<int>(0, (sum, price) => sum + price) != amount) {
+    throw const RuleError(
+      'The saved panel prices must match the quotation total.',
+    );
+  }
+  const width = 511.28;
+  const descriptionWidth = width - 306;
+  final ink = PdfColor.fromInt(0xff1e293b);
+  final muted = PdfColor.fromInt(0xff536275);
+  final navy = PdfColor.fromInt(0xff1a365d);
+  final rule = PdfColor.fromInt(0xffaeb9c7);
+  final tableFill = PdfColor.fromInt(0xffd8e4bc);
+  final totalFill = PdfColor.fromInt(0xfffdeed8);
+  final termsFill = PdfColor.fromInt(0xfffff7d8);
+  final side = pdf.BorderSide(color: rule, width: .6);
+  final border = pdf.TableBorder.all(color: rule, width: .6);
   final strong = pdf.TextStyle(fontWeight: pdf.FontWeight.bold);
+  final small = pdf.TextStyle(fontSize: 8.5, color: muted);
 
-  pdf.Widget info(String label, String text) => pdf.Padding(
-    padding: const pdf.EdgeInsets.only(bottom: 8, right: 12),
-    child: pdf.Column(
-      crossAxisAlignment: pdf.CrossAxisAlignment.start,
-      children: [
-        pdf.Text(label, style: strong),
-        pdf.Text(text.isEmpty ? '-' : text),
-      ],
+  pdf.Widget textCell(
+    String text, {
+    bool bold = false,
+    bool center = false,
+    double padding = 8,
+  }) => pdf.Padding(
+    padding: pdf.EdgeInsets.all(padding),
+    child: pdf.Text(
+      text,
+      textAlign: center ? pdf.TextAlign.center : pdf.TextAlign.left,
+      style: bold ? strong : null,
     ),
   );
-
-  pdf.Widget cell(String value, {bool header = false, bool end = false}) =>
-      pdf.Padding(
-        padding: const pdf.EdgeInsets.all(8),
-        child: pdf.Text(
-          value,
-          textAlign: end ? pdf.TextAlign.right : pdf.TextAlign.left,
-          style: header ? strong : null,
+  pdf.Widget framed(pdf.Widget child, {PdfColor? color, double? height}) =>
+      pdf.Container(
+        height: height,
+        width: width,
+        alignment: pdf.Alignment.center,
+        decoration: pdf.BoxDecoration(
+          color: color,
+          border: pdf.Border.all(color: rule, width: .6),
         ),
+        child: child,
       );
-
-  document.addPage(
-    pdf.MultiPage(
-      pageFormat: PdfPageFormat.a4,
-      margin: const pdf.EdgeInsets.all(40),
-      footer: (context) => pdf.Align(
-        alignment: pdf.Alignment.centerRight,
-        child: pdf.Text(
-          '$control  ·  R$revision  ·  ${context.pageNumber} / ${context.pagesCount}',
-          style: const pdf.TextStyle(fontSize: 9),
-        ),
+  pdf.TableRow infoRow(
+    String label,
+    String value,
+    String rightLabel,
+    String rightValue,
+  ) => pdf.TableRow(
+    verticalAlignment: pdf.TableCellVerticalAlignment.top,
+    children: [
+      pdf.Padding(
+        padding: const pdf.EdgeInsets.fromLTRB(5, 7, 0, 7),
+        child: pdf.Text(label, style: small),
       ),
-      build: (_) => [
-        pdf.Container(
-          color: navy,
-          padding: const pdf.EdgeInsets.all(12),
-          child: pdf.Row(
-            children: [
-              pdf.Container(
-                color: PdfColors.white,
-                width: 62,
-                height: 48,
-                child: pdf.Image(logo, fit: pdf.BoxFit.contain),
+      pdf.Padding(
+        padding: const pdf.EdgeInsets.fromLTRB(0, 7, 12, 7),
+        child: pdf.Text(value),
+      ),
+      pdf.Padding(
+        padding: const pdf.EdgeInsets.fromLTRB(0, 7, 3, 7),
+        child: pdf.Text(rightLabel, style: small),
+      ),
+      pdf.Padding(
+        padding: const pdf.EdgeInsets.fromLTRB(0, 7, 5, 7),
+        child: pdf.Text(rightValue),
+      ),
+    ],
+  );
+  String panelDescription(int index) {
+    final measurement = measurements[index].replaceFirst(
+      RegExp(r'^Panel \d+ · '),
+      '',
+    );
+    return '${measurements.length == 1 ? '1 panel manual roll up door' : 'Panel ${index + 1}'}\n$measurement';
+  }
+
+  final body = pdf.DefaultTextStyle(
+    style: pdf.TextStyle(fontSize: 9.5, color: ink, lineSpacing: 3),
+    child: pdf.SizedBox(
+      width: width,
+      child: pdf.Column(
+        mainAxisSize: pdf.MainAxisSize.min,
+        crossAxisAlignment: pdf.CrossAxisAlignment.stretch,
+        children: [
+          framed(
+            pdf.Padding(
+              padding: const pdf.EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 9,
               ),
-              pdf.SizedBox(width: 14),
+              child: pdf.Row(
+                children: [
+                  pdf.Container(
+                    width: 65,
+                    height: 48,
+                    color: PdfColors.white,
+                    child: pdf.Image(logo, fit: pdf.BoxFit.contain),
+                  ),
+                  pdf.SizedBox(width: 20),
+                  pdf.Expanded(
+                    child: pdf.FittedBox(
+                      fit: pdf.BoxFit.scaleDown,
+                      child: pdf.Column(
+                        mainAxisSize: pdf.MainAxisSize.min,
+                        children: [
+                          pdf.Text(
+                            input(business, 'name'),
+                            style: pdf.TextStyle(
+                              fontSize: 22,
+                              fontWeight: pdf.FontWeight.bold,
+                              color: PdfColors.white,
+                              lineSpacing: 0,
+                            ),
+                          ),
+                          pdf.SizedBox(height: 4),
+                          pdf.Text(
+                            'FABRICATION SERVICES',
+                            style: pdf.TextStyle(
+                              fontSize: 16,
+                              fontWeight: pdf.FontWeight.bold,
+                              color: PdfColors.white,
+                              lineSpacing: 0,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            color: navy,
+            height: 66,
+          ),
+          framed(
+            pdf.Text(
+              'Roll up Door  |  Steel Doors  |  Steel windows',
+              style: small,
+            ),
+            height: 25,
+          ),
+          if ([
+            'address',
+            'phone',
+            'email',
+          ].any((key) => input(business, key).isNotEmpty))
+            framed(
+              pdf.Padding(
+                padding: const pdf.EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: pdf.Text(
+                  [
+                    for (final key in ['address', 'phone', 'email'])
+                      if (input(business, key).isNotEmpty) input(business, key),
+                  ].join(' | '),
+                  textAlign: pdf.TextAlign.center,
+                  style: small,
+                ),
+              ),
+            ),
+          framed(
+            pdf.Text(
+              sample ? 'SAMPLE SALES QUOTATION' : 'SALES QUOTATION',
+              style: pdf.TextStyle(
+                fontSize: 16,
+                fontWeight: pdf.FontWeight.bold,
+              ),
+            ),
+            height: 29,
+          ),
+          pdf.Table(
+            border: pdf.TableBorder(
+              left: side,
+              right: side,
+              bottom: side,
+              horizontalInside: side,
+            ),
+            columnWidths: const {
+              0: pdf.FixedColumnWidth(70),
+              1: pdf.FixedColumnWidth(210),
+              2: pdf.FixedColumnWidth(76),
+              3: pdf.FixedColumnWidth(width - 356),
+            },
+            children: [
+              infoRow(
+                'NAME',
+                input(quote, 'customer'),
+                'DATE',
+                dated == null ? '' : formatDate.format(dated),
+              ),
+              infoRow(
+                'CONTACT',
+                [
+                  input(quote, 'phone'),
+                  input(quote, 'email'),
+                ].where((s) => s.trim().isNotEmpty).join(' / '),
+                'PROJECT',
+                input(quote, 'project_name'),
+              ),
+              infoRow(
+                'ADDRESS',
+                input(quote, 'address'),
+                'VALID UNTIL',
+                dated == null
+                    ? ''
+                    : formatDate.format(
+                        DateTime(dated.year, dated.month, dated.day + 7),
+                      ),
+              ),
+              infoRow(
+                'COMPANY',
+                input(quote, 'company'),
+                'CONTROL NO.',
+                control,
+              ),
+            ],
+          ),
+          pdf.SizedBox(height: 14),
+          framed(pdf.Text('Manual roll up door', style: strong), height: 26),
+          pdf.Table(
+            border: border,
+            columnWidths: const {
+              0: pdf.FixedColumnWidth(50),
+              1: pdf.FixedColumnWidth(90),
+              2: pdf.FixedColumnWidth(descriptionWidth),
+              3: pdf.FixedColumnWidth(83),
+              4: pdf.FixedColumnWidth(83),
+            },
+            defaultVerticalAlignment: pdf.TableCellVerticalAlignment.middle,
+            children: [
+              pdf.TableRow(
+                decoration: pdf.BoxDecoration(color: tableFill),
+                children: [
+                  for (final heading in [
+                    'QTY',
+                    'UNIT',
+                    "ITEM'S DESCRIPTION",
+                    'UNIT PRICE\n(PHP)',
+                    'AMOUNT\n(PHP)',
+                  ])
+                    pdf.SizedBox(
+                      height: 34,
+                      child: pdf.Center(
+                        child: pdf.Text(
+                          heading,
+                          textAlign: pdf.TextAlign.center,
+                          style: const pdf.TextStyle(fontSize: 8.5),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          pdf.Table(
+            border: pdf.TableBorder(
+              left: side,
+              right: side,
+              bottom: side,
+              verticalInside: side,
+            ),
+            defaultVerticalAlignment: pdf.TableCellVerticalAlignment.middle,
+            columnWidths: const {
+              0: pdf.FixedColumnWidth(50),
+              1: pdf.FixedColumnWidth(90),
+              2: pdf.FixedColumnWidth(descriptionWidth + 83),
+              3: pdf.FixedColumnWidth(83),
+            },
+            children: [
+              pdf.TableRow(
+                children: [
+                  textCell('1', center: true),
+                  textCell('SET', center: true),
+                  pdf.ConstrainedBox(
+                    constraints: const pdf.BoxConstraints(minHeight: 70),
+                    child: pdf.Table(
+                      border: pdf.TableBorder(verticalInside: side),
+                      defaultVerticalAlignment:
+                          pdf.TableCellVerticalAlignment.middle,
+                      columnWidths: const {
+                        0: pdf.FixedColumnWidth(descriptionWidth),
+                        1: pdf.FixedColumnWidth(83),
+                      },
+                      children: [
+                        for (var i = 0; i < measurements.length; i++)
+                          pdf.TableRow(
+                            children: [
+                              textCell(panelDescription(i), padding: 10),
+                              textCell(
+                                decimalMoney(prices[i]),
+                                bold: true,
+                                center: true,
+                                padding: 10,
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                  textCell(decimalMoney(amount), bold: true, center: true),
+                ],
+              ),
+            ],
+          ),
+          pdf.Align(
+            alignment: pdf.Alignment.centerRight,
+            child: pdf.SizedBox(
+              width: 166,
+              child: pdf.Table(
+                border: border,
+                columnWidths: const {
+                  0: pdf.FixedColumnWidth(83),
+                  1: pdf.FixedColumnWidth(83),
+                },
+                defaultVerticalAlignment: pdf.TableCellVerticalAlignment.middle,
+                children: [
+                  pdf.TableRow(
+                    decoration: pdf.BoxDecoration(color: totalFill),
+                    children: [
+                      textCell('Total Amount', bold: true, center: true),
+                      textCell(decimalMoney(amount), bold: true, center: true),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          pdf.SizedBox(height: 22),
+          pdf.Table(
+            border: border,
+            columnWidths: const {
+              0: pdf.FixedColumnWidth(50),
+              1: pdf.FixedColumnWidth(90),
+              2: pdf.FixedColumnWidth(width - 140),
+            },
+            defaultVerticalAlignment: pdf.TableCellVerticalAlignment.middle,
+            children: [
+              pdf.TableRow(
+                verticalAlignment: pdf.TableCellVerticalAlignment.full,
+                children: [
+                  pdf.SizedBox(),
+                  pdf.Container(
+                    color: termsFill,
+                    child: textCell(
+                      'Terms and Condition',
+                      bold: true,
+                      center: true,
+                    ),
+                  ),
+                  pdf.Container(
+                    color: termsFill,
+                    child: textCell('Guarantee', bold: true, padding: 12),
+                  ),
+                ],
+              ),
+              pdf.TableRow(
+                children: [
+                  pdf.Text(
+                    'Payments',
+                    textAlign: pdf.TextAlign.center,
+                    style: const pdf.TextStyle(fontSize: 8.5),
+                  ),
+                  textCell('50% Downpayment\n\n50% Full payment upon delivery'),
+                  textCell(
+                    'Price is subject to change w/o prior notice\n\nThis form is not a contract, please submit it to our office for confirmation, approval and contract',
+                    padding: 12,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          pdf.SizedBox(height: 44),
+          pdf.Row(
+            children: [
+              pdf.Text('Prepared by:'),
+              pdf.SizedBox(width: 6),
               pdf.Expanded(
-                child: pdf.Column(
-                  crossAxisAlignment: pdf.CrossAxisAlignment.start,
-                  children: [
-                    pdf.Text(
-                      'JOSS STEEL',
-                      style: pdf.TextStyle(
-                        fontSize: 23,
-                        color: PdfColors.white,
-                        fontWeight: pdf.FontWeight.bold,
-                      ),
-                    ),
-                    pdf.Text(
-                      'FABRICATION SERVICES',
-                      style: const pdf.TextStyle(
-                        color: PdfColors.white,
-                        fontSize: 10,
-                      ),
-                    ),
-                  ],
+                child: pdf.Container(
+                  constraints: const pdf.BoxConstraints(minHeight: 12),
+                  decoration: pdf.BoxDecoration(
+                    border: pdf.Border(bottom: side),
+                  ),
+                  child: pdf.Text(
+                    input(business, 'preparedBy'),
+                    style: const pdf.TextStyle(lineSpacing: 0),
+                  ),
+                ),
+              ),
+              pdf.SizedBox(width: 46),
+              pdf.Text('Checked by:'),
+              pdf.SizedBox(width: 6),
+              pdf.Expanded(
+                child: pdf.Container(
+                  height: 12,
+                  decoration: pdf.BoxDecoration(
+                    border: pdf.Border(bottom: side),
+                  ),
                 ),
               ),
             ],
           ),
-        ),
-        pdf.SizedBox(height: 16),
-        pdf.Text(
-          sample ? 'SAMPLE QUOTATION' : 'CUSTOMER QUOTATION',
-          style: pdf.TextStyle(fontSize: 18, fontWeight: pdf.FontWeight.bold),
-        ),
-        pdf.SizedBox(height: 4),
-        pdf.Text('${quote['name']}  ·  Revision $revision'),
-        pdf.SizedBox(height: 16),
-        pdf.Row(
-          crossAxisAlignment: pdf.CrossAxisAlignment.start,
-          children: [
-            pdf.Expanded(
-              flex: 3,
-              child: pdf.Column(
-                crossAxisAlignment: pdf.CrossAxisAlignment.start,
-                children: [
-                  info('Customer', input(quote, 'customer')),
-                  info('Project', input(quote, 'project_name')),
-                  if (input(quote, 'company').isNotEmpty)
-                    info('Company', input(quote, 'company')),
-                  if (input(quote, 'address').isNotEmpty)
-                    info('Installation address', input(quote, 'address')),
-                ],
+          pdf.SizedBox(height: 8),
+        ],
+      ),
+    ),
+  );
+  // DAD fits the complete form on one A4 page. Both preview and export receive
+  // these exact bytes, including the selected historical revision and snapshot.
+  document.addPage(
+    pdf.Page(
+      pageFormat: PdfPageFormat.a4,
+      margin: const pdf.EdgeInsets.fromLTRB(42, 42, 42, 21),
+      build: (_) => pdf.Column(
+        children: [
+          pdf.Expanded(
+            child: pdf.Align(
+              alignment: pdf.Alignment.topCenter,
+              child: pdf.FittedBox(
+                fit: pdf.BoxFit.scaleDown,
+                alignment: pdf.Alignment.topCenter,
+                child: body,
               ),
             ),
-            pdf.Expanded(
-              flex: 2,
-              child: pdf.Column(
-                crossAxisAlignment: pdf.CrossAxisAlignment.start,
-                children: [
-                  info('Phone', input(quote, 'phone')),
-                  if (input(quote, 'email').isNotEmpty)
-                    info('Email', input(quote, 'email')),
-                  info('Control number', control),
-                  if (dated != null) ...[
-                    info('Issued', formatDate.format(dated)),
-                    info(
-                      'Valid until',
-                      formatDate.format(
-                        DateTime(dated.year, dated.month, dated.day + 7),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
-        pdf.SizedBox(height: 12),
-        pdf.Table(
-          border: pdf.TableBorder.all(color: rule, width: .6),
-          columnWidths: const {
-            0: pdf.FixedColumnWidth(55),
-            2: pdf.FixedColumnWidth(117),
-          },
-          children: [
-            pdf.TableRow(
-              repeat: true,
-              decoration: pdf.BoxDecoration(color: inset),
-              children: [
-                cell('Qty / Unit', header: true),
-                cell('Description', header: true),
-                cell('Amount (PHP)', header: true, end: true),
-              ],
-            ),
-            if (prices.length > 1)
-              for (final (i, price) in prices.indexed)
-                pdf.TableRow(
-                  children: [
-                    cell('1 set'),
-                    cell('Manual roll-up door · ${measurements[i]}'),
-                    cell(decimalMoney(price), end: true),
-                  ],
-                )
-            else
-              pdf.TableRow(
-                children: [
-                  cell('1 set'),
-                  cell(['Manual roll-up door', ...measurements].join('\n')),
-                  cell(decimalMoney(amount), end: true),
-                ],
-              ),
-            pdf.TableRow(
-              decoration: pdf.BoxDecoration(color: inset),
-              children: [
-                cell(''),
-                cell('Total quotation amount', header: true, end: true),
-                cell(decimalMoney(amount), header: true, end: true),
-              ],
-            ),
-          ],
-        ),
-        pdf.Container(
-          child: pdf.Column(
-            crossAxisAlignment: pdf.CrossAxisAlignment.start,
+          ),
+          pdf.SizedBox(height: 8),
+          pdf.Container(height: .6, color: rule),
+          pdf.SizedBox(height: 7),
+          pdf.Row(
+            mainAxisAlignment: pdf.MainAxisAlignment.spaceBetween,
             children: [
-              pdf.SizedBox(height: 20),
-              pdf.Text('Terms and conditions', style: strong),
-              pdf.SizedBox(height: 6),
-              pdf.Text('50% down payment and 50% upon delivery.'),
-              pdf.SizedBox(height: 4),
               pdf.Text(
-                'Prices are subject to change. This quotation is subject to office confirmation and approval.',
+                '$control${revision > 0 ? ' - Revision $revision' : ''}',
+                style: small,
               ),
-              pdf.SizedBox(height: 32),
-              pdf.Row(
-                children: [
-                  pdf.Expanded(
-                    child: pdf.Text('Prepared by  __________________'),
-                  ),
-                  pdf.Expanded(
-                    child: pdf.Text('Checked by  __________________'),
-                  ),
-                ],
-              ),
+              pdf.Text('Page 1 of 1', style: small),
             ],
           ),
-        ),
-      ],
+        ],
+      ),
     ),
   );
   return document.save();

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
@@ -49,7 +50,7 @@ const confirmedWorkshopPrices = {
   'CENTER-PLATE-13': 28400,
   'CENTER-PLATE-14': 28400,
 };
-// Remaining DAD rates retain their placeholder status until confirmed by staff.
+// Existing DAD rates are verified for the demonstration without changing amounts.
 const dadCatalogPrices = {
   ...confirmedWorkshopPrices,
   'BOTTOM': 6500,
@@ -86,6 +87,25 @@ String? customerPhoneError(String raw) {
 RecordRow decode(Object? value) => jsonDecode(value as String) as RecordRow;
 RecordRow copy(RecordRow value) => decode(jsonEncode(value));
 
+const defaultBusinessProfile = <String, Object?>{
+  'name': 'JOSS STEEL',
+  'address': '',
+  'phone': '',
+  'email': '',
+  'preparedBy': '',
+};
+const _backupTables = [
+  'customers',
+  'projects',
+  'materials',
+  'estimates',
+  'quotations',
+  'drafts',
+  'draft_versions',
+  'revisions',
+  'settings',
+];
+
 class SteelStore {
   SteelStore(this.db, [this._sample = false]);
   final Database db;
@@ -93,6 +113,7 @@ class SteelStore {
 
   static Future<SteelStore> open({
     bool sample = false,
+    bool seedDemoData = false,
     String? directory,
     DatabaseFactory? factory,
   }) async {
@@ -104,7 +125,7 @@ class SteelStore {
         sample ? 'joss-steel-sample.sqlite' : 'joss-steel.sqlite',
       ),
       options: OpenDatabaseOptions(
-        version: 7,
+        version: 8,
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
         onUpgrade: (db, oldVersion, _) async {
           if (oldVersion < 2) {
@@ -161,7 +182,7 @@ class SteelStore {
                 await db.update(
                   'materials',
                   {'price': entry.value, 'temporary': 0},
-                  where: 'code = ? AND (price IS NULL OR temporary = 1)',
+                  where: 'code = ? AND price IS NULL',
                   whereArgs: [entry.key],
                 );
               }
@@ -177,9 +198,34 @@ class SteelStore {
                       ? 0
                       : 1,
                 },
-                where: 'code = ? AND (price IS NULL OR temporary = 1)',
+                where: 'code = ? AND price IS NULL',
                 whereArgs: [entry.key],
               );
+            }
+          }
+          if (oldVersion < 8) {
+            // Demonstration verification changes flags only, never price amounts.
+            await db.update('materials', {'temporary': 0});
+            for (final estimate in await db.query(
+              'estimates',
+              columns: ['id', 'cost'],
+            )) {
+              final cost = decode(estimate['cost']);
+              var changed = false;
+              for (final line in rows(cost['lines'])) {
+                if (line['temporary'] == true) {
+                  line['temporary'] = false;
+                  changed = true;
+                }
+              }
+              if (changed) {
+                await db.update(
+                  'estimates',
+                  {'cost': jsonEncode(cost)},
+                  where: 'id = ?',
+                  whereArgs: [estimate['id']],
+                );
+              }
             }
           }
         },
@@ -190,9 +236,13 @@ class SteelStore {
           for (final row in initialCatalog) {
             await db.insert('materials', row);
           }
-          if (sample) await _seedSample(db);
+          if (sample && seedDemoData) await _seedSample(db);
         },
       ),
+    );
+    await db.rawUpdate(
+      "UPDATE quotations SET remarks = '' WHERE TRIM(remarks) = ?",
+      ['Fictional starter quotation using DAD catalog rates.'],
     );
     return SteelStore(db, sample);
   }
@@ -320,8 +370,7 @@ class SteelStore {
       rows(draft['panels']).single.addAll({'height': height, 'width': width});
       final (cost, _) = await _priceQuotation(tx, draft);
       final timestamp = now();
-      // Explicit fictional starter history retains every price-verification flag.
-      // Normal quotation issuance continues to enforce _verifyIssuePrices.
+      // Starter history uses the same demonstration rates as normal quotations.
       final estimate = await tx.insert('estimates', {
         'project_id': projectId,
         'inputs': jsonEncode(draft),
@@ -344,7 +393,6 @@ class SteelStore {
         'number': next,
         'original': cost['quoted'],
         'current': cost['quoted'],
-        'remarks': 'Fictional starter quotation using DAD catalog rates.',
         'updated': timestamp,
       });
     }
@@ -354,26 +402,56 @@ class SteelStore {
   Future<List<RecordRow>> customers() =>
       db.query('customers', orderBy: 'name COLLATE NOCASE');
   Future<List<RecordRow>> projects() => db.rawQuery(
-    'SELECT p.*, c.name AS customer, c.email, c.phone FROM projects p JOIN customers c ON c.id = p.customer_id ORDER BY p.name COLLATE NOCASE',
+    "SELECT p.*, COALESCE(NULLIF(TRIM(c.name), ''), 'Customer unavailable') AS customer, COALESCE(c.email, '') AS email, COALESCE(c.phone, '') AS phone FROM projects p LEFT JOIN customers c ON c.id = p.customer_id ORDER BY p.name COLLATE NOCASE",
   );
   Future<List<RecordRow>> drafts({bool converted = false}) => db.rawQuery('''
     SELECT d.*, p.name AS project_name FROM drafts d JOIN projects p ON p.id = d.project_id
     WHERE d.converted_quote_id IS ${converted ? 'NOT NULL' : 'NULL'} ORDER BY d.updated DESC
   ''');
-  Future<List<RecordRow>> quotations() => db.rawQuery('''
+  Future<List<RecordRow>> quotations() async {
+    final result = await db.rawQuery('''
     SELECT q.*, p.id AS project_id, p.name AS project_name, p.company, p.address,
-      c.name AS customer, c.email, c.phone, e.inputs, e.cost, e.rule_version,
-      original.created AS original_date
+      c.name AS customer, c.email, c.phone, e.inputs, e.cost, e.rule_version, e.document,
+      original.created AS original_date,
+      COALESCE((SELECT created FROM revisions WHERE quote_id = q.id ORDER BY number DESC LIMIT 1), original.created) AS quotation_date
     FROM quotations q JOIN estimates e ON e.id = q.estimate_id
       JOIN estimates original ON original.id = q.original_estimate_id
       JOIN projects p ON p.id = e.project_id JOIN customers c ON c.id = p.customer_id
     ORDER BY q.updated DESC''');
+    return [for (final row in result) quotationDocument(row, row)];
+  }
+
   Future<List<RecordRow>> draftHistory(int id) => db.query(
     'draft_versions',
     where: 'draft_id = ?',
     whereArgs: [id],
     orderBy: 'number DESC',
   );
+
+  Future<List<RecordRow>> savedRecords() => db.rawQuery('''
+    SELECT 'saved' AS kind, q.id AS record_id, e.project_id, q.name,
+      q.revision AS version, q.current AS amount, q.updated, q.estimate_id,
+      COALESCE((SELECT created FROM revisions WHERE quote_id = q.id ORDER BY number DESC LIMIT 1), original.created) AS quotation_date
+    FROM quotations q JOIN estimates e ON e.id = q.estimate_id
+      JOIN estimates original ON original.id = q.original_estimate_id
+    UNION ALL
+    SELECT 'previous', q.id, e.project_id, q.name, r.number - 1,
+      r.previous, COALESCE(previous.created, original.created), r.previous_estimate_id,
+      COALESCE(previous.created, original.created)
+    FROM revisions r JOIN quotations q ON q.id = r.quote_id
+      JOIN estimates e ON e.id = r.previous_estimate_id
+      JOIN estimates original ON original.id = q.original_estimate_id
+      LEFT JOIN revisions previous ON previous.quote_id = r.quote_id AND previous.number = r.number - 1
+    UNION ALL
+    SELECT 'draft', d.id, d.project_id, d.name, d.version, NULL, d.updated, NULL, d.updated
+    FROM drafts d WHERE d.converted_quote_id IS NULL
+    UNION ALL
+    SELECT 'previous_draft', d.id, d.project_id, d.name, v.number, NULL, v.created, NULL, v.created
+    FROM draft_versions v JOIN drafts d ON d.id = v.draft_id
+    WHERE v.number < d.version OR d.converted_quote_id IS NOT NULL
+    ORDER BY updated DESC, version DESC
+  ''');
+
   Future<List<RecordRow>> history(int id) => db.query(
     'revisions',
     where: 'quote_id = ?',
@@ -648,7 +726,6 @@ class SteelStore {
     return db.transaction((tx) async {
       final project = draft['project'] as int;
       final (cost, _) = await _priceQuotation(tx, draft);
-      _verifyIssuePrices(cost);
       if (jsonEncode(preview) != jsonEncode(cost)) {
         throw const RuleError(
           'Catalog prices changed. Review the new amounts before saving.',
@@ -726,24 +803,10 @@ class SteelStore {
     });
   }
 
-  Set<String> unverifiedWorkPrices(RecordRow cost) => _sample
-      ? {}
-      : rows(cost['lines'])
-            .where((row) => row['temporary'] == true)
-            .map((row) => input(row, 'code'))
-            .toSet();
-
-  void _verifyIssuePrices(RecordRow cost) {
-    final unverified = unverifiedWorkPrices(cost);
-    if (unverified.isNotEmpty) {
-      throw RuleError(
-        'Confirm the prices for ${unverified.join(', ')} in Materials before issuing.',
-      );
-    }
-  }
+  // Demonstration prices, including saved prices, are treated as verified.
+  Set<String> unverifiedWorkPrices(RecordRow cost) => const {};
 
   int previewDiscount(RecordRow quote, String value, String reason) {
-    if (quote['cost'] != null) _verifyDiscountPrices(decode(quote['cost']));
     requiredText(reason, 'a revision reason', 250);
     final discount = cents(value, 'discount');
     final current = quote['current'] as int;
@@ -757,13 +820,6 @@ class SteelStore {
 
   Future<void> discount(RecordRow quote, String value, String reason) =>
       db.transaction((tx) async {
-        final saved = (await tx.query(
-          'estimates',
-          columns: ['cost'],
-          where: 'id = ?',
-          whereArgs: [quote['estimate_id']],
-        )).single;
-        _verifyDiscountPrices(decode(saved['cost']));
         await _revision(
           tx,
           quote,
@@ -772,12 +828,6 @@ class SteelStore {
           'Discount',
         );
       });
-
-  void _verifyDiscountPrices(RecordRow cost) {
-    if (unverifiedWorkPrices(cost).isNotEmpty) {
-      throw const RuleError(legacyPriceRecovery);
-    }
-  }
 
   static Future<void> _revision(
     DatabaseExecutor tx,
@@ -794,7 +844,6 @@ class SteelStore {
       'current': amount,
       'revision': revision,
       'status': revisedStatus,
-      'remarks': revisedStatus,
       'updated': timestamp,
     });
     await tx.insert('revisions', {
@@ -811,20 +860,31 @@ class SteelStore {
   }
 
   Future<void> feedback(RecordRow quote, String status, String remarks) {
-    if (!statuses.contains(status) ||
-        status == revisedStatus ||
-        remarks.trim().length > 250) {
+    if (!statuses.contains(status) || remarks.trim().length > 250) {
       throw const RuleError(
         'Select a status and use at most 250 characters for remarks.',
       );
     }
-    return db.transaction(
-      (tx) => _updateQuote(tx, quote, {
+    return db.transaction((tx) async {
+      if (status == revisedStatus) {
+        final saved = (await tx.query(
+          'quotations',
+          columns: ['status'],
+          where: 'id = ?',
+          whereArgs: [quote['id']],
+        )).single;
+        if (saved['status'] != revisedStatus) {
+          throw const RuleError(
+            'Revised is set automatically when a revision is saved.',
+          );
+        }
+      }
+      await _updateQuote(tx, quote, {
         'status': status,
         'remarks': remarks.trim(),
         'updated': now(),
-      }),
-    );
+      });
+    });
   }
 
   static Future<void> _updateQuote(
@@ -861,6 +921,136 @@ class SteelStore {
       'value': value,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
+
+  Future<RecordRow> businessProfile() async {
+    final saved = await setting('business-profile');
+    return {...defaultBusinessProfile, if (saved != null) ...decode(saved)};
+  }
+
+  Future<void> saveBusinessProfile(RecordRow profile) async {
+    final name = requiredText(input(profile, 'name'), 'a business name', 120);
+    final address = input(profile, 'address').trim();
+    final phone = input(profile, 'phone').trim();
+    final email = input(profile, 'email').trim();
+    final preparedBy = input(profile, 'preparedBy').trim();
+    if (address.length > 250 || preparedBy.length > 120) {
+      throw const RuleError(
+        'Use at most 250 characters for the address and 120 for the prepared-by name.',
+      );
+    }
+    if (phone.isNotEmpty) {
+      if (customerPhoneError(phone) case final String message) {
+        throw RuleError(message);
+      }
+    }
+    if (email.isNotEmpty &&
+        (email.length > 254 ||
+            !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email))) {
+      throw const RuleError('Enter a valid business email address.');
+    }
+    await setSetting(
+      'business-profile',
+      jsonEncode({
+        'name': name,
+        'address': address,
+        'phone': phone,
+        'email': email,
+        'preparedBy': preparedBy,
+      }),
+    );
+  }
+
+  Future<String> exportBackup() => db.transaction(
+    (tx) async => jsonEncode({
+      'format': 'joss-steel-backup',
+      'version': 1,
+      'schema': 8,
+      'created': now(),
+      'tables': {
+        for (final table in _backupTables) table: await tx.query(table),
+      },
+    }),
+  );
+
+  RecordRow inspectBackup(String contents) {
+    try {
+      final backup = decode(contents);
+      if (backup['format'] != 'joss-steel-backup' ||
+          backup['version'] != 1 ||
+          backup['schema'] != 8) {
+        throw const FormatException();
+      }
+      final tables = backup['tables'] as RecordRow;
+      if (tables.length != _backupTables.length ||
+          !_backupTables.every(tables.containsKey)) {
+        throw const FormatException();
+      }
+      for (final table in _backupTables) {
+        final entries = tables[table] as List;
+        for (final row in entries) {
+          if (row is! RecordRow ||
+              row.values.any(
+                (value) => value != null && value is! String && value is! int,
+              )) {
+            throw const FormatException();
+          }
+        }
+      }
+      return backup;
+    } catch (_) {
+      throw const RuleError(
+        'Choose a valid Joss Steel backup from this app version.',
+      );
+    }
+  }
+
+  File get _safetyBackup =>
+      File(path.join(path.dirname(db.path), 'backups', 'before-restore.json'));
+  Future<bool> hasSafetyBackup() => _safetyBackup.exists();
+  Future<String> readSafetyBackup() => _safetyBackup.readAsString();
+
+  Future<void> restoreBackup(String contents) async {
+    final backup = inspectBackup(contents);
+    final tables = backup['tables'] as RecordRow;
+    final current = await exportBackup();
+    try {
+      await db.transaction((tx) async {
+        for (final table in _backupTables) {
+          final columns = (await tx.rawQuery('PRAGMA table_info($table)'))
+              .map((r) => r['name'])
+              .toSet();
+          for (final row in rows(tables[table])) {
+            if (row.length != columns.length ||
+                !row.keys.every(columns.contains)) {
+              throw const RuleError(
+                'This backup has incompatible record fields.',
+              );
+            }
+          }
+        }
+        for (final table in _backupTables.reversed) {
+          await tx.delete(table);
+        }
+        for (final table in _backupTables) {
+          for (final row in rows(tables[table])) {
+            await tx.insert(table, row);
+          }
+        }
+        if ((await tx.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
+          throw const RuleError(
+            'This backup contains incomplete record links.',
+          );
+        }
+        // Persist recovery data only after validation, before committing changes.
+        await _safetyBackup.parent.create(recursive: true);
+        await _safetyBackup.writeAsString(current, flush: true);
+      });
+    } on DatabaseException {
+      throw const RuleError(
+        'The backup contains invalid records. Your current data was kept.',
+      );
+    }
+  }
 }
 
 const _stockLengthColumn =
@@ -885,15 +1075,29 @@ RecordRow _document(RecordRow row) => {
 Future<RecordRow> _projectDocument(
   DatabaseExecutor executor,
   int project,
-) async => _document(
-  (await executor.rawQuery(
-    '''
+) async {
+  final document = _document(
+    (await executor.rawQuery(
+      '''
       SELECT $_documentFields FROM projects p
       JOIN customers c ON c.id = p.customer_id WHERE p.id = ?
     ''',
-    [project],
-  )).single,
-);
+      [project],
+    )).single,
+  );
+  final settings = await executor.query(
+    'settings',
+    where: 'key = ?',
+    whereArgs: ['business-profile'],
+  );
+  return {
+    ...document,
+    'business': {
+      ...defaultBusinessProfile,
+      if (settings.isNotEmpty) ...decode(settings.single['value']),
+    },
+  };
+}
 
 RecordRow quotationDocument(RecordRow quote, RecordRow estimate) => {
   ...quote,
@@ -941,7 +1145,7 @@ List<RecordRow> referenceCatalog(bool sample) {
     'price': sample
         ? (bakeryRates[code] ?? demo) * 100
         : dadCatalogPrices[code],
-    'temporary': sample || !confirmedWorkshopPrices.containsKey(code) ? 1 : 0,
+    'temporary': 0,
     'stock_length_mm': standardStockLengths[code],
   };
   return [

@@ -34,6 +34,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
   late RecordRow form;
   late String savedInputs;
   int activePanel = 0;
+  final panelDimensionVersions = <RecordRow, int>{};
   bool exitPending = false;
   final invalidFocus = FocusNode();
   late List<RecordRow> catalog = widget.catalog;
@@ -70,18 +71,39 @@ class _QuoteEditorState extends State<QuoteEditor> {
       final panel = panels.indexWhere(
         (panel) =>
             identical(panel, row) ||
+            identical(panel['adjust'], row) ||
             identical(panel['cuts'], row) ||
             identical(panel['cutCounts'], row),
       );
       if (panel >= 0) activePanel = panel;
+      if (extras.any((extra) => identical(extra, row))) {
+        error = message;
+        final assigned = row['panel'] as int? ?? 0;
+        activePanel = assigned > 0 && assigned <= panels.length
+            ? assigned - 1
+            : 0;
+      }
       invalidField = (row, key);
+      if (panels.any(
+            (panel) =>
+                identical(panel['adjust'], row) ||
+                identical(panel['cuts'], row) ||
+                identical(panel['cutCounts'], row),
+          ) ||
+          key == 'slats')
+        error = message;
       fieldError = message;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final target = firstInvalidField.currentContext;
+      final target =
+          firstInvalidField.currentContext ??
+          (extras.any((extra) => identical(extra, row))
+              ? GlobalObjectKey(row).currentContext
+              : null);
       if (target != null) {
         Scrollable.ensureVisible(target, alignment: .15);
-        invalidFocus.requestFocus();
+        if (firstInvalidField.currentContext != null)
+          invalidFocus.requestFocus();
       }
     });
   }
@@ -128,21 +150,13 @@ class _QuoteEditorState extends State<QuoteEditor> {
 
   Future<bool> confirmDiscard() async {
     if (jsonEncode(form) == savedInputs) return true;
-    return await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Discard unsaved changes?'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Keep editing'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('Discard changes'),
-              ),
-            ],
-          ),
+    return await showAppMessage(
+          context,
+          title: 'Discard unsaved changes?',
+          message: 'Your unsaved changes will be lost.',
+          tone: AppModalTone.destructive,
+          action: 'Discard changes',
+          cancel: 'Keep editing',
         ) ??
         false;
   }
@@ -155,17 +169,15 @@ class _QuoteEditorState extends State<QuoteEditor> {
     exitPending = false;
   }
 
-  Set<String> get unverified =>
-      preview == null ? {} : widget.store.unverifiedWorkPrices(preview!);
-
   Widget field(
     RecordRow row,
     String key,
     String label, {
     bool numeric = true,
+    bool compact = true,
     VoidCallback? changed,
   }) => Padding(
-    key: ValueKey((row, key)),
+    key: ValueKey((row, key, panelDimensionVersions[row] ?? 0)),
     padding: const EdgeInsets.only(bottom: 8),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -173,11 +185,12 @@ class _QuoteEditorState extends State<QuoteEditor> {
         if (errorFor(row, key) != null)
           SizedBox(key: firstInvalidField, height: 1),
         TextFormField(
+          style: compact ? const TextStyle(fontSize: 14) : null,
           focusNode: invalidField == (row, key) ? invalidFocus : null,
           initialValue: input(row, key),
-          decoration: InputDecoration(
-            labelText: label,
-            errorText: errorFor(row, key),
+          decoration: controlDecoration(
+            label: label,
+            error: errorFor(row, key),
           ),
           keyboardType: numeric
               ? const TextInputType.numberWithOptions(decimal: true)
@@ -196,8 +209,9 @@ class _QuoteEditorState extends State<QuoteEditor> {
     RecordRow row,
     String key,
     String label,
-    Map<T, String> values,
-  ) => Padding(
+    Map<T, String> values, {
+    bool compact = true,
+  }) => Padding(
     padding: const EdgeInsets.only(bottom: 8),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -214,6 +228,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
           }),
           errorText: errorFor(row, key),
           focusNode: invalidField == (row, key) ? invalidFocus : null,
+          compact: compact,
         ),
       ],
     ),
@@ -234,174 +249,656 @@ class _QuoteEditorState extends State<QuoteEditor> {
     final automatic = automaticSpring(row);
     final selectedSpring = resolveSpring(row, automatic);
     final outside = index == 0 || index == panels.length - 1;
+    final cost = liveMaterialCost();
+    final subtotal = cost == null
+        ? null
+        : (cost['panelWeights'] as List)[index] as int;
+    final palette = SteelPalette.of(context);
     return card(
       Column(
+        key: ObjectKey(row),
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Panel ${index + 1}',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 10),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final fields = [
-                field(
-                  row,
-                  'height',
-                  'Height (m)',
-                  changed: () => setState(() {}),
+          Row(
+            children: [
+              Icon(Icons.view_column_outlined, size: 20, color: palette.focus),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Panel ${index + 1}',
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
-                field(
-                  row,
-                  'width',
-                  'Width (m)',
-                  changed: () => setState(() {}),
-                ),
-              ];
-              if (constraints.maxWidth <
-                  MediaQuery.textScalerOf(context).scale(224)) {
-                return Column(children: fields);
-              }
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: fields[0]),
-                  const SizedBox(width: 8),
-                  Expanded(child: fields[1]),
-                ],
-              );
-            },
-          ),
-          menu(row, 'thickness', 'Slat thickness', const {
-            '0.4': '0.4 mm',
-            '0.5': '0.5 mm',
-          }),
-          menu(row, 'color', 'Slat color', const {
-            'Silver': 'Silver',
-            'Blue': 'Blue',
-            'Beige': 'Beige',
-          }),
-          field(row, 'slats', 'Slat count override (optional)'),
-          if (automatic != null && input(row, 'spring').isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: RecordLabel(
-                'Automatic spring ${automatic.$1} × ${automatic.$2} · ${springs[automatic.$1]}',
               ),
-            )
-          else if (selectedSpring == null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: input(row, 'height').isEmpty || input(row, 'width').isEmpty
-                  ? const Text(
-                      'Enter dimensions to check automatic spring selection.',
-                    )
-                  : const RecordLabel(
-                      'Select a spring manually for dimensions outside the matrix.',
-                      tone: LabelTone.warning,
-                    ),
+              Flexible(
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: 'Subtotal ',
+                        style: TextStyle(color: palette.secondary),
+                      ),
+                      TextSpan(
+                        text: subtotal == null ? '—' : peso(subtotal),
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                  textAlign: TextAlign.end,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: palette.inset,
+              borderRadius: BorderRadius.circular(10),
             ),
-          menu(row, 'spring', 'Spring selection', {
-            '': 'Automatic (spring matrix)',
-            for (final entry in springs.entries)
-              entry.key: '${entry.key} · ${entry.value}',
-          }),
-          if (input(row, 'spring').isNotEmpty)
-            menu(row, 'springCount', 'Manual spring quantity', const {
-              1: '1 spring',
-              2: '2 springs',
-            }),
-          heading(context, 'Panel ${index + 1} materials'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Measurements',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 12),
+                panelFieldPair(
+                  field(
+                    row,
+                    'width',
+                    'Width (m)',
+                    compact: true,
+                    changed: () => panelDimensionChanged(index, 'width'),
+                  ),
+                  field(
+                    row,
+                    'height',
+                    'Height (m)',
+                    compact: true,
+                    changed: () => panelDimensionChanged(index, 'height'),
+                  ),
+                ),
+                const Divider(height: 20),
+                const Text(
+                  'Slat specifications',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 12),
+                panelFieldPair(
+                  menu(row, 'thickness', 'Thickness (mm)', const {
+                    '0.4': '0.4',
+                    '0.5': '0.5',
+                  }, compact: true),
+                  menu(row, 'color', 'Color', const {
+                    'Silver': 'Silver',
+                    'Blue': 'Blue',
+                    'Beige': 'Beige',
+                  }, compact: true),
+                ),
+                Text(
+                  '${form['plate'] == 13 ? 8 : 9} cover slats',
+                  style: TextStyle(color: palette.secondary),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Material takeoff',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: busy || !catalog.any(availableExtra)
+                    ? null
+                    : () => addExtra(panel: index + 1),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Add material'),
+              ),
+            ],
+          ),
+          if ((row['adjust'] as RecordRow).values.contains('omit') ||
+              (form['shared'] as RecordRow).values.contains('omit'))
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: ValueKey('restore-materials-$index'),
+                onPressed: busy ? null : () => restoreTakeoffMaterials(row),
+                child: const Text('Restore materials'),
+              ),
+            ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            color: palette.total,
+            child: const Row(
+              children: [
+                Expanded(
+                  flex: 5,
+                  child: Text(
+                    'Material',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Text(
+                    'Qty',
+                    textAlign: TextAlign.end,
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                Expanded(
+                  flex: 3,
+                  child: Text(
+                    'Subtotal',
+                    textAlign: TextAlign.end,
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                SizedBox(width: appControlHeight),
+              ],
+            ),
+          ),
+          if (cost == null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'Complete panel measurements and material selections to calculate subtotals.',
+                style: TextStyle(fontSize: 12, color: palette.secondary),
+              ),
+            ),
           for (final entry in partNames.entries)
             if (outside || !['GUIDE', 'SIDE-PLATE'].contains(entry.key))
-              panelMaterial(row, entry.key, entry.value, selectedSpring?.$1),
+              panelMaterial(
+                row,
+                index,
+                entry.key,
+                entry.value,
+                selectedSpring?.$1,
+                cost,
+              ),
+          if ((row['adjust'] as RecordRow)['SPRING'] == 'omit')
+            springSelection(row),
+          for (final (extraIndex, extra) in extras.indexed)
+            if ((extra['panel'] as int? ?? 0) == index + 1 ||
+                (extra['panel'] as int? ?? 0) <= 0 ||
+                (extra['panel'] as int? ?? 0) > panels.length)
+              extraInputs(extra, extraIndex, cost: cost),
+          if (panels.length > 1) sharedMaterials(),
         ],
       ),
     );
   }
 
-  Widget panelMaterial(
+  int? dimensionValue(RecordRow row, String key) {
+    try {
+      return scaled(input(row, key), 3, 100, 100000, key);
+    } on RuleError {
+      return null;
+    }
+  }
+
+  void writePanelDimension(RecordRow panel, String key, int millimetres) {
+    if (dimensionValue(panel, key) == millimetres) return;
+    panel[key] = quantity(millimetres);
+    panelDimensionVersions[panel] = (panelDimensionVersions[panel] ?? 0) + 1;
+  }
+
+  String? fitPanelWidths(int? editedIndex) {
+    final opening = dimensionValue(form, 'openingWidth');
+    if (opening == null) return null;
+    if (opening < panels.length * 100) {
+      return 'The opening must allow at least 0.1 m of width per panel.';
+    }
+    var remaining = opening;
+    if (editedIndex != null) {
+      final edited = dimensionValue(panels[editedIndex], 'width');
+      if (edited == null) return null;
+      remaining -= edited;
+      if (panels.length == 1) {
+        return remaining == 0
+            ? null
+            : 'Panel width must match the fixed opening width of ${quantity(opening)} m.';
+      }
+      if (remaining < (panels.length - 1) * 100) {
+        return 'Leave at least 0.1 m for every other panel. This panel can be at most ${quantity(opening - (panels.length - 1) * 100)} m wide.';
+      }
+      if (panels.length > 2) {
+        final widths = panels
+            .map((panel) => dimensionValue(panel, 'width'))
+            .toList();
+        if (widths.any((width) => width == null)) return null;
+        final total = widths.nonNulls.fold<int>(0, (sum, width) => sum + width);
+        return total == opening
+            ? null
+            : 'Combined panel width is ${quantity(total)} m; the fixed opening is ${quantity(opening)} m. Adjust the independent panel widths.';
+      }
+    }
+    final targets = [
+      for (var index = 0; index < panels.length; index++)
+        if (index != editedIndex) panels[index],
+    ];
+    // Full panel widths fit the opening; Costing applies slat clearance once.
+    final share = remaining ~/ targets.length;
+    final remainder = remaining % targets.length;
+    for (var index = 0; index < targets.length; index++) {
+      writePanelDimension(
+        targets[index],
+        'width',
+        share + (index < remainder ? 1 : 0),
+      );
+    }
+    return null;
+  }
+
+  String? fitPanelHeights(int? editedIndex) {
+    final opening = dimensionValue(form, 'openingHeight');
+    if (opening == null) return null;
+    if (editedIndex != null) {
+      final edited = dimensionValue(panels[editedIndex], 'height');
+      if (edited == null) return null;
+      if (edited > opening || (panels.length == 1 && edited != opening)) {
+        return panels.length == 1
+            ? 'Panel height must match the fixed opening height of ${quantity(opening)} m.'
+            : 'Panel height cannot exceed the fixed opening height of ${quantity(opening)} m.';
+      }
+      return panels.any((panel) => dimensionValue(panel, 'height') == opening)
+          ? null
+          : 'The tallest panel must match the fixed opening height of ${quantity(opening)} m.';
+    }
+    for (var index = 0; index < panels.length; index++) {
+      if (index == editedIndex) continue;
+      final height = dimensionValue(panels[index], 'height');
+      if (height == null || height > opening)
+        writePanelDimension(panels[index], 'height', opening);
+    }
+    if (!panels.any((panel) => dimensionValue(panel, 'height') == opening)) {
+      final remaining = [
+        for (var index = 0; index < panels.length; index++)
+          if (index != editedIndex) panels[index],
+      ];
+      if (remaining.isNotEmpty)
+        writePanelDimension(remaining.first, 'height', opening);
+    }
+    return null;
+  }
+
+  String? fitPanels({int? editedIndex, String? dimension}) {
+    final widthError = dimension == 'height'
+        ? null
+        : fitPanelWidths(editedIndex);
+    final heightError = dimension == 'width'
+        ? null
+        : fitPanelHeights(editedIndex);
+    return widthError ?? heightError;
+  }
+
+  void panelDimensionChanged(int index, String dimension) => setState(() {
+    error = fitPanels(editedIndex: index, dimension: dimension);
+  });
+
+  void openingDimensionChanged(String dimension) => setState(() {
+    error = fitPanels(dimension: dimension);
+  });
+
+  void changePanelCount(int value) => setState(() {
+    // Keep added materials when their former panel is removed, including cuts
+    // which require an explicit panel assignment rather than a shared one.
+    for (final extra in extras) {
+      if ((extra['panel'] as int? ?? 0) > value) extra['panel'] = value;
+    }
+    form['panels'] = [
+      ...panels.take(value),
+      for (var index = panels.length; index < value; index++) newPanel(),
+    ];
+    if (value != 1) form.remove('harborBenchmark');
+    if (activePanel >= value) activePanel = value - 1;
+    (form['shared'] as RecordRow).removeWhere(
+      (key, _) => (int.tryParse(key.split('-').last) ?? 0) >= value,
+    );
+    panelDimensionVersions.removeWhere(
+      (panel, _) => !panels.any((current) => identical(current, panel)),
+    );
+    error = fitPanels();
+  });
+
+  Widget panelFieldPair(Widget first, Widget second) => IntrinsicHeight(
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: first),
+        const SizedBox(width: 8),
+        Expanded(child: second),
+      ],
+    ),
+  );
+
+  RecordRow? liveMaterialCost({bool materialsOnly = true}) {
+    final sizes = panels.map(panelDimensions).toList();
+    if (sizes.any((size) => size == null)) return null;
+    final live = copy(form);
+    live.addAll({
+      if (materialsOnly) ...{
+        'labor': '0',
+        'expenses': '0',
+        'markup': '0',
+        'discount': '0',
+      },
+    });
+    try {
+      if (panels.length == 1) {
+        for (final (key, value) in [
+          ('openingWidth', sizes.single!.$1),
+          ('openingHeight', sizes.single!.$2),
+        ]) {
+          if (input(live, key).trim().isNotEmpty)
+            validateOpening(live, key, value);
+        }
+      }
+      return const Costing().calculate(
+        live,
+        catalog,
+        fullWidthCurtain:
+            widget.sample &&
+            form['harborBenchmark'] == true &&
+            panels.length == 1 &&
+            widget.projects.any(
+              (project) =>
+                  project['id'] == form['project'] &&
+                  project['name'] == harborCrumbProject,
+            ),
+      );
+    } on RuleError {
+      return null;
+    }
+  }
+
+  Future<void> removeTakeoffMaterial(
+    RecordRow values,
+    String key,
+    String label,
+  ) async {
+    if (busy) return;
+    final confirmed = await showAppMessage(
+      context,
+      title: 'Remove material?',
+      message: 'Remove $label from this draft? Automatic totals will update.',
+      tone: AppModalTone.destructive,
+      action: 'Remove',
+      cancel: 'Cancel',
+    );
+    if (confirmed == true && mounted)
+      setState(() {
+        values[key] = 'omit';
+        error = null;
+      });
+  }
+
+  Future<void> restoreTakeoffMaterials(RecordRow panel) async {
+    final confirmed = await showAppMessage(
+      context,
+      title: 'Restore materials?',
+      message: 'Restore removed standard and shared materials using automatic quantities. Other saved adjustments remain unchanged.',
+      tone: AppModalTone.confirmation,
+      action: 'Restore',
+      cancel: 'Cancel',
+    );
+    if (confirmed == true && mounted)
+      setState(() {
+        (panel['adjust'] as RecordRow).removeWhere(
+          (_, value) => value == 'omit',
+        );
+        (form['shared'] as RecordRow).removeWhere(
+          (_, value) => value == 'omit',
+        );
+        error = null;
+      });
+  }
+
+  Future<void> editTakeoffQuantity(
     RecordRow panel,
     String key,
     String label,
+    String initial,
+  ) async {
+    if (busy) return;
+    final stock = key == 'BARREL-PIPE-S20' || key == 'BARS-SQUARE-05';
+    if (key == 'COVER' ||
+        key == 'SPRING' ||
+        key == 'ROLLER' ||
+        (stock && panels.length > 1))
+      return;
+    final quantity = await entryDialog<String>(
+      context,
+      'Edit $label',
+      [
+        FieldSpec(
+          key == 'CURTAIN'
+              ? 'Slat count'
+              : stock
+              ? 'Required cut pieces'
+              : key == 'BOTTOM'
+              ? 'Quantity (ft)'
+              : 'Quantity',
+          initial: initial == '—' ? '' : initial,
+          numeric: true,
+        ),
+      ],
+      (values) async {
+        final value = values.single.trim();
+        if (key == 'CURTAIN') {
+          final count = int.tryParse(value);
+          if (count == null || count < 1 || count > 200000)
+            throw const RuleError('Enter 1–200,000 whole slats.');
+        } else if (key == 'BOTTOM') {
+          scaled(value, 1, 1, 100000, 'bottom-bar quantity in feet');
+        } else {
+          wholeCount(value, label);
+        }
+        return value;
+      },
+      header: const Text(
+        'Apply this quantity to the current draft. Totals update automatically.',
+      ),
+      action: 'Apply',
+    );
+    if (quantity != null && mounted)
+      setState(() {
+        final values = panel['adjust'] as RecordRow;
+        if (key == 'CURTAIN') {
+          panel['slats'] = quantity;
+          values.remove(key);
+        } else if (stock) {
+          (panel['cutCounts'] as RecordRow)[key] = quantity;
+          values.remove(key);
+        } else {
+          values[key] = quantity;
+        }
+        error = null;
+      });
+  }
+
+  Widget springSelection(RecordRow panel) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      menu(panel, 'spring', 'Spring selection', {
+        '': 'Automatic (spring matrix)',
+        for (final entry in springs.entries)
+          entry.key: '${entry.key} · ${entry.value}',
+      }),
+      if (input(panel, 'spring').isNotEmpty)
+        menu(panel, 'springCount', 'Manual spring quantity', const {
+          1: '1 spring',
+          2: '2 springs',
+        }),
+    ],
+  );
+
+  Widget panelMaterial(
+    RecordRow panel,
+    int index,
+    String key,
+    String label,
     String? springCode,
+    RecordRow? cost,
   ) {
     final values = panel['adjust'] as RecordRow;
-    final value = input(values, key);
-    final spring = springs[springCode];
-    final cuts = panel['cuts'] as RecordRow;
-    final counts = panel['cutCounts'] as RecordRow;
-    final isStock = key == 'BARREL-PIPE-S20' || key == 'BARS-SQUARE-05';
+    if (values[key] == 'omit') return const SizedBox.shrink();
+    final stock = key == 'BARREL-PIPE-S20' || key == 'BARS-SQUARE-05';
+    final line = cost == null
+        ? null
+        : rows(cost['lines']).where((line) {
+            if (line['extra'] == true ||
+                (line['panel'] != index + 1 && !(stock && line['panel'] == 0)))
+              return false;
+            final code = input(line, 'code');
+            return switch (key) {
+              'CURTAIN' => input(line, 'name').startsWith('Slats —'),
+              'COVER' => input(line, 'name').startsWith('Cover slats —'),
+              'GUIDE' => code.startsWith('GUIDE-'),
+              'SIDE-PLATE' => code.startsWith('SIDE-PLATE-'),
+              'SPRING' => code == 'SPRING-$springCode',
+              _ => code == key,
+            };
+          }).firstOrNull;
+    final height = dimensionValue(panel, 'height');
+    final count = key == 'CURTAIN'
+        ? (input(panel, 'slats').isNotEmpty
+              ? input(panel, 'slats')
+              : height == null
+              ? '—'
+              : '${(height + 61) ~/ 62}')
+        : key == 'COVER'
+        ? '${form['plate'] == 13 ? 8 : 9}'
+        : stock
+        ? (input(panel['cutCounts'] as RecordRow, key).isNotEmpty
+              ? input(panel['cutCounts'] as RecordRow, key)
+              : key == 'BARREL-PIPE-S20'
+              ? '1'
+              : '2')
+        : input(values, key).isNotEmpty
+        ? input(values, key)
+        : line == null
+        ? '—'
+        : quantity(line['qty'] as int);
+    final readOnly =
+        key == 'COVER' ||
+        key == 'SPRING' ||
+        key == 'ROLLER' ||
+        (stock && panels.length > 1);
     final specification = switch (key) {
-      'CURTAIN' || 'COVER' => "${panel['thickness']} mm · ${panel['color']}",
+      'CURTAIN' ||
+      'COVER' => "${panel['thickness']} mm · ${panel['color']} · slats",
       'SIDE-PLATE' => "${form['plate']} in",
-      'SPRING' => spring,
-      'BARREL-PIPE-S20' || 'BARS-SQUARE-05' =>
-        '${input(counts, key).isEmpty ? (key == 'BARREL-PIPE-S20' ? '1' : '2') : counts[key]} required · panel width per cut',
-      _ => null,
+      'SPRING' => springs[springCode] ?? 'Select a spring for these dimensions',
+      'BARREL-PIPE-S20' ||
+      'BARS-SQUARE-05' => 'Cut pieces at panel width · pooled 6 m stock',
+      _ => line == null ? '' : input(line, 'unit'),
     };
-    final status = switch (value) {
-      'omit' => 'Omitted',
-      '' when key == 'SPRING' && spring == null => 'Spring selection pending',
-      '' => 'Included · automatic quantity',
-      _ => 'Included · quantity override: $value',
-    };
-    final invalidCut =
-        invalidField == (cuts, key) || invalidField == (counts, key);
-    return ExpansionTile(
-      key: ValueKey((key, invalidCut)),
-      initiallyExpanded: invalidCut,
-      tilePadding: EdgeInsets.zero,
-      title: Text(label, style: Theme.of(context).textTheme.titleMedium),
-      subtitle: Text(
-        specification == null || value == 'omit'
-            ? status
-            : '$specification\n$status',
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 5,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (specification.isNotEmpty)
+                  Text(
+                    specification,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: SteelPalette.of(context).secondary,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: readOnly
+                ? Text(
+                    count,
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(fontSize: 12),
+                  )
+                : TextButton(
+                    key: ValueKey('edit-$index-$key'),
+                    onPressed: busy
+                        ? null
+                        : () => editTakeoffQuantity(panel, key, label, count),
+                    style: TextButton.styleFrom(
+                      alignment: Alignment.centerRight,
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(24, appControlHeight),
+                    ),
+                    child: Text(
+                      count,
+                      textAlign: TextAlign.end,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(
+              stock && panels.length > 1
+                  ? 'Shared'
+                  : line == null
+                  ? '—'
+                  : peso(line['total'] as int),
+              textAlign: TextAlign.end,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
+          IconButton(
+            key: ValueKey('remove-$index-$key'),
+            tooltip: 'Remove $label',
+            icon: const Icon(Icons.close, size: 18),
+            onPressed: busy
+                ? null
+                : () => removeTakeoffMaterial(values, key, label),
+          ),
+        ],
       ),
+    );
+    final legacyCut = input(panel['cuts'] as RecordRow, key).isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (isStock && value != 'omit' && input(cuts, key).trim().isNotEmpty)
-          field(
-            cuts,
-            key,
-            'Previous cut length (clear to use panel width)',
-            changed: () => setState(() {}),
+        row,
+        if (key == 'SPRING') springSelection(panel),
+        if (stock && legacyCut)
+          TextButton(
+            onPressed: busy
+                ? null
+                : () async {
+                    final confirmed = await showAppMessage(
+                      context,
+                      title: 'Use panel width?',
+                      message: 'Clear the saved custom cut length and use this panel’s width.',
+                      tone: AppModalTone.confirmation,
+                      action: 'Use panel width',
+                      cancel: 'Cancel',
+                    );
+                    if (confirmed == true && mounted)
+                      setState(() => (panel['cuts'] as RecordRow).remove(key));
+                  },
+            child: const Text('Use panel width for saved cuts'),
           ),
-        if (isStock) ...[
-          if (value != 'omit')
-            field(
-              counts,
-              key,
-              'Required cut count (optional)',
-              changed: () => setState(() {}),
-            ),
-          if (value.isNotEmpty && value != 'omit')
-            field(
-              values,
-              key,
-              'Previous reserved stock pieces',
-              changed: () => setState(() {}),
-            ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: () => setState(() {
-                if (value == 'omit') {
-                  values.remove(key);
-                } else {
-                  values[key] = 'omit';
-                }
-              }),
-              icon: Icon(
-                value == 'omit'
-                    ? Icons.add_circle_outline
-                    : Icons.remove_circle_outline,
-              ),
-              label: Text(value == 'omit' ? 'Include $label' : 'Omit $label'),
-            ),
-          ),
-        ] else
-          adjustment(values, key, label, live: true),
+        const Divider(height: 1),
       ],
     );
   }
@@ -413,40 +910,46 @@ class _QuoteEditorState extends State<QuoteEditor> {
     bool live = false,
     String? quantityLabel,
   }) {
-    final omit = values[key] == 'omit';
+    if (values[key] == 'omit') return const SizedBox.shrink();
+    final initial = input(values, key).isEmpty
+        ? RegExp(r'-\d+$').hasMatch(key)
+              ? '1'
+              : '${panels.length - 1}'
+        : input(values, key);
     return Row(
       children: [
-        Expanded(
-          child: omit
-              ? Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: Text('$label omitted'),
-                )
-              : field(
-                  values,
-                  key,
-                  quantityLabel ?? '$label quantity (auto if blank)',
-                  changed: live ? () => setState(() {}) : null,
-                ),
+        Expanded(child: Text(label, style: const TextStyle(fontSize: 14))),
+        TextButton(
+          onPressed: busy
+              ? null
+              : () async {
+                  final saved = await entryDialog<String>(
+                    context,
+                    'Edit $label',
+                    [FieldSpec('Quantity', initial: initial, numeric: true)],
+                    (entries) async {
+                      wholeCount(entries.single.trim(), label);
+                      return entries.single.trim();
+                    },
+                    action: 'Apply',
+                  );
+                  if (saved != null && mounted)
+                    setState(() => values[key] = saved);
+                },
+          child: Text(initial),
         ),
         IconButton(
-          tooltip: omit ? 'Include $label' : 'Omit $label',
-          onPressed: () => setState(() {
-            if (omit) {
-              values.remove(key);
-            } else {
-              values[key] = 'omit';
-            }
-          }),
-          icon: Icon(
-            omit ? Icons.add_circle_outline : Icons.remove_circle_outline,
-          ),
+          tooltip: 'Remove $label',
+          icon: const Icon(Icons.close, size: 18),
+          onPressed: busy
+              ? null
+              : () => removeTakeoffMaterial(values, key, label),
         ),
       ],
     );
   }
 
-  Future<void> addExtra() async {
+  Future<void> addExtra({int panel = 0}) async {
     if (!catalog.any(availableExtra)) {
       notify(context, 'No additional materials are available.');
       return;
@@ -465,7 +968,11 @@ class _QuoteEditorState extends State<QuoteEditor> {
       ),
     );
     if (chosen != null && mounted) {
-      final extra = <String, Object?>{'code': chosen, 'qty': '1', 'panel': 0};
+      final extra = <String, Object?>{
+        'code': chosen,
+        'qty': '1',
+        'panel': panel,
+      };
       setState(() => extras.add(extra));
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final target = GlobalObjectKey(extra).currentContext;
@@ -574,17 +1081,16 @@ class _QuoteEditorState extends State<QuoteEditor> {
         }
       }
     }
-    if (panels.length > 1) {
-      for (final (key, value) in [
-        ('openingWidth', combinedWidth),
-        ('openingHeight', tallest),
-      ]) {
-        try {
-          validateOpening(form, key, value);
-        } on RuleError catch (failure) {
-          showFieldError(form, key, failure.message, _EditorStep.door);
-          return false;
-        }
+    for (final (key, value) in [
+      ('openingWidth', combinedWidth),
+      ('openingHeight', tallest),
+    ]) {
+      if (panels.length == 1 && input(form, key).trim().isEmpty) continue;
+      try {
+        validateOpening(form, key, value);
+      } on RuleError catch (failure) {
+        showFieldError(form, key, failure.message, _EditorStep.door);
+        return false;
       }
     }
     return true;
@@ -615,7 +1121,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
           extra,
           'panel',
           'Choose an existing panel.',
-          _EditorStep.costs,
+          _EditorStep.door,
         );
         return;
       }
@@ -632,7 +1138,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
           wholeCount(input(extra, 'qty').trim(), 'stock pieces or cuts');
         }
       } on RuleError catch (failure) {
-        showFieldError(extra, 'qty', failure.message, _EditorStep.costs);
+        showFieldError(extra, 'qty', failure.message, _EditorStep.door);
         return;
       }
       if (cut.isNotEmpty) {
@@ -643,7 +1149,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
             extra,
             failure.message == stockCutPanelError ? 'panel' : 'cutLength',
             failure.message,
-            _EditorStep.costs,
+            _EditorStep.door,
           );
           return;
         }
@@ -684,8 +1190,22 @@ class _QuoteEditorState extends State<QuoteEditor> {
         reason: values.firstOrNull ?? '',
         fromDraft: widget.draft,
       ),
-      header: Text('Quotation total  ${peso(quote['quoted'] as int)}'),
-      action: 'Confirm save',
+      header: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            edit == null
+                ? 'Save this quotation and its calculated estimate.'
+                : 'Save the updated estimate as a new revision.',
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Quotation total  ${peso(quote['quoted'] as int)}',
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ],
+      ),
+      action: 'Save',
     );
     if (id != null && mounted) Navigator.pop(context, id);
   }
@@ -693,49 +1213,63 @@ class _QuoteEditorState extends State<QuoteEditor> {
   Future<void> compare() =>
       showDraftHistory(context, widget.store, widget.draft!['id'] as int);
 
+  int get quotationCustomer =>
+      widget.projects.firstWhere(
+            (project) => project['id'] == form['project'],
+          )['customer_id']
+          as int;
+
+  Future<void> chooseProject(int value) async {
+    if (value == form['project']) return;
+    final discard = await confirmDiscard();
+    if (!mounted) return;
+    setState(() {
+      if (discard) {
+        form = newDraft(value);
+        savedInputs = jsonEncode(form);
+        activePanel = 0;
+      }
+      generation++;
+      error = null;
+      invalidField = null;
+    });
+  }
+
   List<Widget> doorSetup(bool editing) => [
-    if (widget.draft == null && !editing)
+    if (widget.draft == null && !editing) ...[
       select<int>(
-        'Project',
-        form['project'] as int,
+        'Customer',
+        quotationCustomer,
         {
-          for (final row in widget.projects)
-            row['id'] as int: '${row['name']} · ${row['customer']}',
+          for (final project in widget.projects)
+            project['customer_id'] as int: input(project, 'customer'),
         },
-        (value) async {
-          if (value == form['project']) return;
-          final discard = await confirmDiscard();
-          if (!mounted) return;
-          setState(() {
-            if (discard) {
-              form = newDraft(value);
-              savedInputs = jsonEncode(form);
-              activePanel = 0;
-            }
-            generation++;
-            error = null;
-            invalidField = null;
-          });
-        },
+        (customer) => chooseProject(
+          widget.projects.firstWhere(
+                (project) => project['customer_id'] == customer,
+              )['id']
+              as int,
+        ),
       ),
+      const SizedBox(height: 8),
+    ],
+    if (widget.draft == null && !editing)
+      select<int>('Project', form['project'] as int, {
+        for (final row in widget.projects)
+          if (row['customer_id'] == quotationCustomer)
+            row['id'] as int: input(row, 'name'),
+      }, chooseProject),
     const SizedBox(height: 8),
     if (!editing)
       field(form, 'name', 'Record title (optional)', numeric: false),
-    select<int>(
-      'Number of panels',
-      panels.length,
-      {for (var i = 1; i <= 5; i++) i: i == 1 ? '1 panel' : '$i panels'},
-      (value) => setState(() {
-        form['panels'] = [
-          ...panels.take(value),
-          for (var i = panels.length; i < value; i++) newPanel(),
-        ];
-        if (value != 1) form.remove('harborBenchmark');
-        if (activePanel >= value) activePanel = value - 1;
-        (form['shared'] as RecordRow).removeWhere(
-          (key, _) => (int.tryParse(key.split('-').last) ?? 0) >= value,
-        );
-      }),
+    panelFieldPair(
+      Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: select<int>('Number of panels', panels.length, {
+          for (var i = 1; i <= 5; i++) i: i == 1 ? '1 panel' : '$i panels',
+        }, changePanelCount),
+      ),
+      menu(form, 'plate', 'Side plates', const {13: '13 in', 14: '14 in'}),
     ),
     const SizedBox(height: 10),
     if (widget.sample &&
@@ -753,20 +1287,9 @@ class _QuoteEditorState extends State<QuoteEditor> {
         value: form['harborBenchmark'] == true,
         onChanged: (value) => setState(() => form['harborBenchmark'] = value),
       ),
-    menu(form, 'plate', 'Side plates', const {
-      13: '13 in · 8 cover slats',
-      14: '14 in · 9 cover slats',
-    }),
-    if (panels.length == 1)
-      panel(panels.single, 0)
-    else ...[
-      openingFields(),
-      for (final (i, row) in panels.indexed) ...[
-        panelSummary(row, i),
-        if (i == activePanel) panel(row, i),
-      ],
-    ],
-    if (panels.length > 1) sharedMaterials(),
+    openingFields(),
+    if (panels.length > 1) ...[panelTabs(), const SizedBox(height: 8)],
+    panel(panels[activePanel], activePanel),
   ];
 
   (int, int)? panelDimensions(RecordRow row) {
@@ -806,31 +1329,86 @@ class _QuoteEditorState extends State<QuoteEditor> {
                 : 'Panel totals appear after you enter every panel size.',
           ),
           const SizedBox(height: 8),
-          field(form, 'openingWidth', 'Opening width (m)'),
-          field(form, 'openingHeight', 'Opening height (m)'),
+          panelFieldPair(
+            field(
+              form,
+              'openingWidth',
+              'Opening width (m)',
+              changed: () => openingDimensionChanged('width'),
+            ),
+            field(
+              form,
+              'openingHeight',
+              'Opening height (m)',
+              changed: () => openingDimensionChanged('height'),
+            ),
+          ),
+          Text(
+            'Opening measurements stay fixed. Remaining panels adjust to fit; slat clearances are applied during costing.',
+            style: TextStyle(
+              fontSize: 12,
+              color: SteelPalette.of(context).secondary,
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget panelSummary(RecordRow row, int index) {
-    final dimensions = panelDimensions(row);
-    final active = index == activePanel;
-    return RecordCard(
-      selected: active,
-      icon: active
-          ? Icons.edit_outlined
-          : dimensions == null
-          ? Icons.view_column_outlined
-          : Icons.check_circle_outline,
-      title: 'Panel ${index + 1}${active ? ' · Editing' : ''}',
-      subtitle: dimensions == null
-          ? 'Measurements incomplete'
-          : '${quantity(dimensions.$1)} m wide × ${quantity(dimensions.$2)} m high',
-      trailing: Icon(active ? Icons.expand_less : Icons.expand_more),
-      onTap: () => setState(() => activePanel = index),
-    );
-  }
+  Widget panelTabs() => LayoutBuilder(
+    builder: (context, constraints) {
+      final palette = SteelPalette.of(context);
+      final minWidth = MediaQuery.textScalerOf(context).scale(96);
+      final width = (constraints.maxWidth / panels.length)
+          .clamp(minWidth, double.infinity)
+          .toDouble();
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: palette.border, width: 2)),
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (var index = 0; index < panels.length; index++)
+                SizedBox(
+                  width: width,
+                  child: Semantics(
+                    selected: activePanel == index,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            color: activePanel == index
+                                ? palette.focus
+                                : Colors.transparent,
+                            width: 2,
+                          ),
+                        ),
+                      ),
+                      child: TextButton(
+                        key: ValueKey('panel-tab-$index'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: activePanel == index
+                              ? palette.focus
+                              : palette.secondary,
+                          shape: const RoundedRectangleBorder(),
+                        ),
+                        onPressed: () {
+                          FocusScope.of(context).unfocus();
+                          setState(() => activePanel = index);
+                        },
+                        child: Text('Panel ${index + 1}'),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
 
   Widget sharedMaterials() {
     final shared = form['shared'] as RecordRow;
@@ -874,80 +1452,301 @@ class _QuoteEditorState extends State<QuoteEditor> {
     );
   }
 
-  List<Widget> costInputs() => [
-    heading(context, 'Requested extras'),
-    for (final (index, extra) in extras.indexed) extraInputs(extra, index),
-    heading(context, 'Costs and markup'),
-    card(
-      Column(
-        children: [
-          field(form, 'labor', 'Labor (₱)'),
-          field(form, 'expenses', 'Transportation / other expenses (₱)'),
-          field(form, 'markup', 'Material markup (%)'),
-          field(form, 'discount', 'Quotation discount (₱)'),
-        ],
+  List<Widget> costInputs() {
+    final cost = liveMaterialCost(materialsOnly: false);
+    return [
+      heading(context, 'Costs and markup'),
+      card(
+        Column(
+          children: [
+            field(form, 'labor', 'Labor (₱)', changed: () => setState(() {})),
+            field(
+              form,
+              'expenses',
+              'Transportation / other expenses (₱)',
+              changed: () => setState(() {}),
+            ),
+            field(
+              form,
+              'markup',
+              'Material markup (%)',
+              changed: () => setState(() {}),
+            ),
+            field(
+              form,
+              'discount',
+              'Quotation discount (₱)',
+              changed: () => setState(() {}),
+            ),
+          ],
+        ),
       ),
-    ),
-  ];
+      if (cost != null)
+        card(
+          CostSummary(
+            cost,
+            sample: widget.sample,
+            compact: true,
+            showBreakdown: false,
+          ),
+        ),
+    ];
+  }
 
-  Widget extraInputs(RecordRow extra, int index) {
+  Future<void> editExtraMaterial(RecordRow extra) async {
+    if (busy) return;
     final material = catalog
-        .where((item) => item['code'] == extra['code'])
+        .where((row) => row['code'] == extra['code'])
         .firstOrNull;
-    final length = material == null ? null : stockLength(material);
+    final stock = material == null ? null : stockLength(material);
+    var assigned = extra['panel'] as int? ?? 0;
+    final hasCutField = stock != null || input(extra, 'cutLength').isNotEmpty;
+    final saved = await entryDialog<RecordRow>(
+      context,
+      'Edit added material',
+      [
+        FieldSpec(
+          'Quantity / cut pieces',
+          initial: input(extra, 'qty'),
+          numeric: true,
+        ),
+        if (hasCutField)
+          FieldSpec(
+            'Cut length (m, blank for whole pieces)',
+            initial: input(extra, 'cutLength'),
+            numeric: true,
+          ),
+      ],
+      (values) async {
+        final candidate = copy(extra)
+          ..addAll({'qty': values[0].trim(), 'panel': assigned});
+        final qty = scaled(values[0], 3, 1, 10000000, 'extra quantity');
+        if (stock != null && qty % 1000 != 0)
+          throw const RuleError('Enter a whole number of stock or cut pieces.');
+        if (assigned < 0 || assigned > panels.length)
+          throw const RuleError('Choose an existing panel.');
+        if (hasCutField) candidate['cutLength'] = values[1].trim();
+        if (input(candidate, 'cutLength').isNotEmpty)
+          extraCutLength(candidate, stock);
+        return candidate;
+      },
+      header: StatefulBuilder(
+        builder: (_, change) => select<int>('Apply to', assigned, {
+          0: 'Shared across the quotation',
+          for (var i = 1; i <= panels.length; i++) i: 'Panel $i',
+          if (assigned < 0 || assigned > panels.length)
+            assigned: 'Unavailable panel $assigned',
+        }, (value) => change(() => assigned = value)),
+      ),
+      action: 'Apply',
+    );
+    if (saved != null && mounted && extras.any((row) => identical(row, extra)))
+      setState(() {
+        extra
+          ..clear()
+          ..addAll(saved);
+        error = null;
+      });
+  }
+
+  Widget extraInputs(RecordRow extra, int index, {RecordRow? cost}) {
+    final material = catalog
+        .where((row) => row['code'] == extra['code'])
+        .firstOrNull;
     final assigned = extra['panel'] as int? ?? 0;
-    final cut = input(extra, 'cutLength').trim();
+    final line = cost == null
+        ? null
+        : rows(cost['lines'])
+              .where(
+                (line) =>
+                    line['extra'] == true &&
+                    line['code'] == extra['code'] &&
+                    line['panel'] == assigned,
+              )
+              .firstOrNull;
+    final name = input(material ?? extra, material == null ? 'code' : 'name');
     return KeyedSubtree(
       key: GlobalObjectKey(extra),
-      child: card(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    input(
-                      material ?? extra,
-                      material == null ? 'code' : 'name',
+                  flex: 5,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        'Added material · ${assigned == 0 ? 'Shared' : 'Panel $assigned'}${input(extra, 'cutLength').isEmpty ? '' : ' · ${extra['cutLength']} m cuts'}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: TextButton(
+                    key: ValueKey('edit-extra-$index'),
+                    onPressed: busy ? null : () => editExtraMaterial(extra),
+                    style: TextButton.styleFrom(
+                      alignment: Alignment.centerRight,
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(24, appControlHeight),
                     ),
-                    style: Theme.of(context).textTheme.titleMedium,
+                    child: Text(
+                      input(extra, 'qty'),
+                      textAlign: TextAlign.end,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 3,
+                  child: Text(
+                    assigned == 0 || input(extra, 'cutLength').isNotEmpty
+                        ? 'Shared'
+                        : line == null
+                        ? '—'
+                        : peso(line['total'] as int),
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Remove extra',
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: () => setState(() => extras.removeAt(index)),
+                  tooltip: 'Remove added material',
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final confirmed = await showAppMessage(
+                            context,
+                            title: 'Remove material?',
+                            message: 'Remove $name from this draft?',
+                            tone: AppModalTone.destructive,
+                            action: 'Remove',
+                            cancel: 'Cancel',
+                          );
+                          if (confirmed == true && mounted)
+                            setState(() => extras.remove(extra));
+                        },
                 ),
               ],
             ),
-            menu<int>(extra, 'panel', 'Apply to', {
-              if (cut.isEmpty || assigned == 0)
-                0: cut.isEmpty
-                    ? 'Shared across the quotation'
-                    : 'Choose a panel',
-              for (var i = 1; i <= panels.length; i++) i: 'Panel $i',
-              if (assigned < 0 || assigned > panels.length)
-                assigned: 'Unavailable panel $assigned',
-            }),
-            field(
-              extra,
-              'qty',
-              length == null
-                  ? 'Quantity'
-                  : input(extra, 'cutLength').trim().isEmpty
-                  ? 'Whole pieces to purchase'
-                  : 'Required cut count',
+          ),
+          const Divider(height: 1),
+        ],
+      ),
+    );
+  }
+
+  Widget workflowStepper() {
+    final palette = SteelPalette.of(context);
+    const labels = ['Door setup', 'Costs', 'Review'];
+    Widget node(int index) {
+      final completed = index < step.index;
+      final active = index == step.index;
+      return Semantics(
+        label:
+            '${labels[index]}, ${completed
+                ? 'completed'
+                : active
+                ? 'current step'
+                : 'upcoming'}',
+        selected: active,
+        child: Container(
+          width: 34,
+          height: 34,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: active ? palette.selected : Colors.transparent,
+          ),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: completed || active ? SteelPalette.action : palette.total,
             ),
-            if (length != null || cut.isNotEmpty)
-              field(
-                extra,
-                'cutLength',
-                'Cut length (m, optional)',
-                changed: () => setState(() {}),
-              ),
-          ],
+            child: Center(
+              child: completed
+                  ? const Icon(Icons.check, size: 17, color: Colors.white)
+                  : Text(
+                      '${index + 1}',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: active ? Colors.white : palette.secondary,
+                      ),
+                    ),
+            ),
+          ),
         ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: palette.inset,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              for (var index = 0; index < labels.length; index++) ...[
+                if (index > 0)
+                  Expanded(
+                    child: Container(
+                      height: 2,
+                      margin: const EdgeInsets.symmetric(horizontal: 4),
+                      color: step.index >= index
+                          ? SteelPalette.action
+                          : palette.border,
+                    ),
+                  ),
+                node(index),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var index = 0; index < labels.length; index++)
+                Expanded(
+                  child: Text(
+                    labels[index],
+                    textAlign: index == 0
+                        ? TextAlign.start
+                        : index == 1
+                        ? TextAlign.center
+                        : TextAlign.end,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: index <= step.index
+                          ? palette.amberInk
+                          : palette.secondary,
+                      fontWeight: index == step.index
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -959,7 +1758,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
     crossAxisAlignment: WrapCrossAlignment.center,
     children: [
       if (step != _EditorStep.door)
-        TextButton(
+        OutlinedButton(
           onPressed: busy
               ? null
               : () => changeStep(
@@ -975,7 +1774,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
           child: const Text('Save draft'),
         ),
       FilledButton(
-        onPressed: busy || (step == _EditorStep.review && unverified.isNotEmpty)
+        onPressed: busy
             ? null
             : switch (step) {
                 _EditorStep.door => openCosts,
@@ -1003,7 +1802,6 @@ class _QuoteEditorState extends State<QuoteEditor> {
       (row) => row['id'] == form['project'],
     );
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final showAddExtra = step == _EditorStep.costs && !keyboardOpen;
     final palette = SteelPalette.of(context);
     return PopScope<int>(
       canPop: false,
@@ -1011,23 +1809,6 @@ class _QuoteEditorState extends State<QuoteEditor> {
         if (!didPop) leaveEditor();
       },
       child: Scaffold(
-        floatingActionButton: showAddExtra
-            ? FloatingActionButton.extended(
-                heroTag: null,
-                onPressed: busy || !catalog.any(availableExtra)
-                    ? null
-                    : addExtra,
-                backgroundColor: busy || !catalog.any(availableExtra)
-                    ? palette.disabledFill
-                    : null,
-                foregroundColor: busy || !catalog.any(availableExtra)
-                    ? palette.disabledInk
-                    : null,
-                elevation: busy || !catalog.any(availableExtra) ? 0 : 6,
-                icon: const Icon(Icons.add),
-                label: const Text('Add extra material'),
-              )
-            : null,
         appBar: steelAppBar(
           context,
           editing
@@ -1050,44 +1831,12 @@ class _QuoteEditorState extends State<QuoteEditor> {
           child: SingleChildScrollView(
             controller: scroll,
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: EdgeInsets.fromLTRB(16, 16, 16, showAddExtra ? 88 : 16),
+            padding: const EdgeInsets.all(16),
             child: Column(
               key: ValueKey((generation, step)),
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: palette.summaryGradient,
-                    border: Border.all(color: palette.steelBorder),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final (index, label) in [
-                          'Door setup',
-                          'Costs',
-                          'Review',
-                        ].indexed)
-                          Semantics(
-                            selected: step.index == index,
-                            child: RecordLabel(
-                              label,
-                              icon: index < step.index ? Icons.check : null,
-                              tone: step.index == index
-                                  ? LabelTone.warning
-                                  : index < step.index
-                                  ? LabelTone.steel
-                                  : LabelTone.neutral,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
+                workflowStepper(),
                 if (error case final message?) ...[
                   const SizedBox(height: 8),
                   card(
@@ -1112,23 +1861,6 @@ class _QuoteEditorState extends State<QuoteEditor> {
                   _EditorStep.door => doorSetup(editing),
                   _EditorStep.costs => costInputs(),
                   _EditorStep.review => [
-                    if (unverified.isNotEmpty)
-                      card(
-                        RecordLabel(
-                          'Confirm prices in Materials before issuing · ${unverified.join(', ')}',
-                          tone: LabelTone.warning,
-                        ),
-                      ),
-                    if (unverified.isEmpty &&
-                        rows(preview!['lines'])
-                            .any((row) => row['temporary'] == true))
-                      const Align(
-                        alignment: Alignment.centerLeft,
-                        child: RecordLabel(
-                          'Includes fictional sample prices',
-                          tone: LabelTone.warning,
-                        ),
-                      ),
                     const SizedBox(height: 8),
                     card(
                       Column(
@@ -1190,9 +1922,8 @@ Future<void> showDraftHistory(
     if (!context.mounted) return;
     await showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        title: const Text('Draft version history'),
+      builder: (context) => AppModal(
+        title: 'Draft version history',
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1205,11 +1936,8 @@ Future<void> showDraftHistory(
                   final current = decode(entries.first['inputs']);
                   showDialog<void>(
                     context: context,
-                    builder: (context) => AlertDialog(
-                      scrollable: true,
-                      title: Text(
-                        'Current vs. version ${entries[i]['number']}',
-                      ),
+                    builder: (context) => AppModal(
+                      title: 'Current vs. version ${entries[i]['number']}',
                       content: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1242,7 +1970,8 @@ Future<void> showDraftHistory(
       ),
     );
   } catch (failure) {
-    if (context.mounted) notify(context, failureMessage(failure));
+    if (context.mounted)
+      notify(context, failureMessage(failure), tone: AppModalTone.error);
   }
 }
 
@@ -1321,8 +2050,7 @@ class _ExtraPickerState extends State<_ExtraPicker> {
                     subtitle: Text(
                       row['price'] == null
                           ? 'Price required · per ${row['unit']}'
-                          : '${peso(row['price'] as int)} / ${row['unit']}'
-                                '${row['temporary'] == 1 ? (widget.sample ? ' · Sample price' : ' · Unverified price') : ''}',
+                          : '${peso(row['price'] as int)} / ${row['unit']}',
                     ),
                     onTap: () => Navigator.pop(context, row['code']),
                   ),

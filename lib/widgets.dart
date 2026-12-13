@@ -5,9 +5,140 @@ import 'costing.dart';
 import 'store.dart';
 import 'theme.dart';
 
-void notify(BuildContext context, String message) =>
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+enum AppModalTone { error, confirmation, success, information, destructive }
+
+IconData modalIcon(AppModalTone tone) => switch (tone) {
+  AppModalTone.error => Icons.error_outline,
+  AppModalTone.confirmation => Icons.save_outlined,
+  AppModalTone.success => Icons.check_circle_outline,
+  AppModalTone.information => Icons.info_outline,
+  AppModalTone.destructive => Icons.delete_outline,
+};
+
+void notify(
+  BuildContext context,
+  String message, {
+  AppModalTone tone = AppModalTone.information,
+}) {
+  final colors = Theme.of(context).colorScheme;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      backgroundColor: colors.inverseSurface,
+      content: Row(
+        children: [
+          Icon(modalIcon(tone), size: 20, color: colors.onInverseSurface),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: colors.onInverseSurface),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class AppModal extends StatelessWidget {
+  const AppModal({
+    super.key,
+    required this.title,
+    required this.content,
+    this.actions = const [],
+    this.tone = AppModalTone.information,
+  });
+  final String title;
+  final Widget content;
+  final List<Widget> actions;
+  final AppModalTone tone;
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: steelTheme(Brightness.light),
+    child: Builder(
+      builder: (context) {
+        const palette = SteelPalette(false);
+        final color = switch (tone) {
+          AppModalTone.error || AppModalTone.destructive => palette.error,
+          AppModalTone.success => palette.successInk,
+          AppModalTone.confirmation => SteelPalette.action,
+          AppModalTone.information => palette.totalInk,
+        };
+        return AlertDialog(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          scrollable: true,
+          insetPadding: const EdgeInsets.all(24),
+          titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+          actionsPadding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          actionsAlignment: MainAxisAlignment.end,
+          actionsOverflowButtonSpacing: 8,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: palette.border),
+          ),
+          title: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(modalIcon(tone), size: 20, color: color),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: palette.ink,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: content,
+          actions: actions,
+        );
+      },
+    ),
+  );
+}
+
+Future<bool?> showAppMessage(
+  BuildContext context, {
+  required String title,
+  required String message,
+  AppModalTone tone = AppModalTone.information,
+  String action = 'Done',
+  String? cancel,
+}) => showDialog<bool>(
+  context: context,
+  builder: (dialogContext) => AppModal(
+    title: title,
+    content: Text(message),
+    tone: tone,
+    actions: [
+      if (cancel != null)
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: Text(cancel),
+        ),
+      FilledButton(
+        onPressed: () => Navigator.pop(dialogContext, true),
+        style: tone == AppModalTone.destructive
+            ? FilledButton.styleFrom(
+                backgroundColor: const Color(0xffb42318),
+                foregroundColor: Colors.white,
+              )
+            : null,
+        child: Text(action),
+      ),
+    ],
+  ),
+);
 
 String failureMessage(Object error) => error is RuleError
     ? error.message
@@ -55,7 +186,7 @@ class ContentSizedRecordList extends MultiChildRenderObjectWidget {
                child: TickerMode(
                  enabled: false,
                  child: Padding(
-                   padding: const EdgeInsets.all(8),
+                   padding: EdgeInsets.zero,
                    child: Column(
                      mainAxisSize: MainAxisSize.min,
                      crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -77,7 +208,7 @@ class ContentSizedRecordList extends MultiChildRenderObjectWidget {
            ListView.builder(
              key: listKey,
              primary: false,
-             padding: const EdgeInsets.all(8),
+             padding: EdgeInsets.zero,
              physics: itemCount <= 5
                  ? const NeverScrollableScrollPhysics()
                  : null,
@@ -219,8 +350,8 @@ class _CollapsibleSearchState extends State<CollapsibleSearch>
                   onChanged: widget.onChanged,
                   decoration:
                       widget.decoration ??
-                      InputDecoration(
-                        labelText: widget.label,
+                      controlDecoration(
+                        label: widget.label,
                         prefixIcon: const Icon(Icons.search),
                       ),
                 ),
@@ -383,9 +514,15 @@ class _QuotationStatusButtonState extends State<QuotationStatusButton> {
         input(widget.quote, 'remarks'),
       );
       await widget.onChanged();
-      if (mounted) notify(context, 'Status changed to $status.');
+      if (mounted)
+        notify(
+          context,
+          'Status changed to $status.',
+          tone: AppModalTone.success,
+        );
     } catch (failure) {
-      if (mounted) notify(context, failureMessage(failure));
+      if (mounted)
+        notify(context, failureMessage(failure), tone: AppModalTone.error);
     } finally {
       if (mounted) setState(() => saving = false);
     }
@@ -408,7 +545,7 @@ class _QuotationStatusButtonState extends State<QuotationStatusButton> {
             ),
       ],
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 48),
+        constraints: const BoxConstraints(minHeight: appControlHeight),
         child: Center(
           widthFactor: 1,
           child: RecordLabel.status(
@@ -428,10 +565,12 @@ class QuotationStatusRow extends StatelessWidget {
     required this.status,
     required this.amount,
     this.statusControl,
+    this.compact = false,
   });
   final int revision, amount;
   final String status;
   final Widget? statusControl;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -457,6 +596,27 @@ class QuotationStatusRow extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        if (compact) {
+          return Row(
+            children: [
+              RecordLabel('R$revision'),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: statusControl ?? RecordLabel.status(status),
+                ),
+              ),
+              const SizedBox(width: 6),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: constraints.maxWidth * .4,
+                ),
+                child: Amount(amount, style: priceStyle),
+              ),
+            ],
+          );
+        }
         final badges = Wrap(
           spacing: 6,
           runSpacing: 6,
@@ -601,6 +761,222 @@ Widget moneyRow(BuildContext context, String label, int value) => Padding(
   ),
 );
 
+class ProjectInformationSheet extends StatelessWidget {
+  const ProjectInformationSheet({
+    super.key,
+    required this.project,
+    required this.onClose,
+    required this.onEdit,
+    required this.onViewQuotations,
+    required this.onNewQuotation,
+    this.quotation,
+    this.activity,
+    this.onQuotationTap,
+  });
+  final RecordRow project;
+  final RecordRow? quotation;
+  final String? activity;
+  final VoidCallback onClose, onEdit, onViewQuotations, onNewQuotation;
+  final VoidCallback? onQuotationTap;
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: steelTheme(Brightness.light),
+    child: Builder(
+      builder: (context) {
+        const palette = SteelPalette(false);
+        final theme = Theme.of(context);
+        Widget detail(IconData icon, String text) => Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, size: 16, color: palette.secondary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  text,
+                  style: TextStyle(fontSize: 13, color: palette.ink),
+                ),
+              ),
+            ],
+          ),
+        );
+        final name = input(project, 'name').trim();
+        final quote = quotation;
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Project information',
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: onClose,
+                      tooltip: 'Close project information',
+                      icon: const Icon(Icons.close, size: 20),
+                    ),
+                  ],
+                ),
+                const Divider(height: 20),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.folder_outlined,
+                      size: 20,
+                      color: SteelPalette.action,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            name.isEmpty ? 'Untitled project' : name,
+                            style: theme.textTheme.titleMedium,
+                          ),
+                          if (input(project, 'company').isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              input(project, 'company'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: palette.secondary,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: onEdit,
+                      tooltip: 'Edit project',
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: palette.inset,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Customer details',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      for (final (key, icon) in [
+                        ('customer', Icons.person_outline),
+                        ('address', Icons.location_on_outlined),
+                        ('phone', Icons.phone_outlined),
+                        ('email', Icons.email_outlined),
+                      ])
+                        if (input(project, key).isNotEmpty)
+                          detail(icon, input(project, key)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (quote != null)
+                  InkWell(
+                    onTap: onQuotationTap,
+                    borderRadius: BorderRadius.circular(8),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minHeight: appControlHeight,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Latest quotation · #${quote['number']}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: palette.secondary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Amount(
+                              quote['current'] as int,
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                                color: palette.ink,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      'No quotation yet',
+                      style: TextStyle(color: palette.secondary),
+                    ),
+                  ),
+                if (activity != null)
+                  detail(Icons.history_outlined, 'Last activity: $activity'),
+                const Divider(height: 28),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final records = OutlinedButton(
+                      onPressed: onViewQuotations,
+                      child: const Text('Quotations'),
+                    );
+                    final create = FilledButton(
+                      onPressed: onNewQuotation,
+                      child: const Text('+ New quotation'),
+                    );
+                    if (constraints.maxWidth <
+                        MediaQuery.textScalerOf(context).scale(300)) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [records, const SizedBox(height: 8), create],
+                      );
+                    }
+                    return IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: records),
+                          const SizedBox(width: 8),
+                          Expanded(child: create),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
 class ProjectDetailsCard extends StatelessWidget {
   const ProjectDetailsCard({
     super.key,
@@ -610,20 +986,23 @@ class ProjectDetailsCard extends StatelessWidget {
     this.quotation,
     this.onQuotationTap,
     this.onTap,
+    this.onNewQuotation,
+    this.onViewQuotations,
     this.selected = false,
   });
   final RecordRow project;
   final Widget? actions;
   final String? activity;
   final RecordRow? quotation;
-  final VoidCallback? onQuotationTap, onTap;
+  final VoidCallback? onQuotationTap, onTap, onNewQuotation, onViewQuotations;
   final bool selected;
 
   @override
   Widget build(BuildContext context) {
     final palette = SteelPalette.of(context);
     final theme = Theme.of(context);
-    final name = input(project, 'name');
+    final rawName = input(project, 'name');
+    final name = rawName.trim().isEmpty ? 'Untitled project' : rawName;
     final customer = [
       input(project, 'customer'),
       input(project, 'company'),
@@ -686,16 +1065,17 @@ class ProjectDetailsCard extends StatelessWidget {
                   ?actions,
                 ],
               ),
-              if (customer.isNotEmpty) ...[
+              if (selected && customer.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 info(Icons.person_outline, customer, emphasized: true),
               ],
-              if (input(project, 'address').isNotEmpty) ...[
+              if (selected && input(project, 'address').isNotEmpty) ...[
                 const SizedBox(height: 7),
                 info(Icons.location_on_outlined, input(project, 'address')),
               ],
-              if (input(project, 'phone').isNotEmpty ||
-                  input(project, 'email').isNotEmpty) ...[
+              if (selected &&
+                  (input(project, 'phone').isNotEmpty ||
+                      input(project, 'email').isNotEmpty)) ...[
                 const SizedBox(height: 7),
                 Wrap(
                   spacing: 14,
@@ -725,83 +1105,109 @@ class ProjectDetailsCard extends StatelessWidget {
                   ],
                 ),
               ],
-              if (quotation case final quote?) ...[
-                const SizedBox(height: 6),
-                Semantics(
-                  button: true,
-                  label: 'Open latest quotation for $name',
-                  child: InkWell(
-                    key: ValueKey('project-quote-${project['id']}'),
-                    onTap: onQuotationTap,
-                    borderRadius: BorderRadius.circular(8),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 44),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final label = info(
-                              Icons.description_outlined,
-                              'Latest quote · #${quote['number']}',
-                            );
-                            final amount = Amount(
-                              quote['current'] as int,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: palette.totalInk,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            );
-                            if (constraints.maxWidth <
-                                MediaQuery.textScalerOf(context).scale(260)) {
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
+              if (selected) ...[
+                if (quotation case final quote?) ...[
+                  const SizedBox(height: 6),
+                  Semantics(
+                    button: true,
+                    label: 'Open latest quotation for $name',
+                    child: InkWell(
+                      key: ValueKey('project-quote-${project['id']}'),
+                      onTap: onQuotationTap,
+                      borderRadius: BorderRadius.circular(8),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final label = info(
+                                Icons.description_outlined,
+                                'Latest quote · #${quote['number']}',
+                              );
+                              final amount = Amount(
+                                quote['current'] as int,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: palette.totalInk,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              );
+                              if (constraints.maxWidth <
+                                  MediaQuery.textScalerOf(context).scale(260)) {
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    label,
+                                    const SizedBox(height: 4),
+                                    amount,
+                                  ],
+                                );
+                              }
+                              return Row(
                                 children: [
-                                  label,
-                                  const SizedBox(height: 4),
-                                  amount,
+                                  Expanded(child: label),
+                                  const SizedBox(width: 10),
+                                  Flexible(
+                                    child: Align(
+                                      alignment: Alignment.centerRight,
+                                      child: amount,
+                                    ),
+                                  ),
                                 ],
                               );
-                            }
-                            return Row(
-                              children: [
-                                Expanded(child: label),
-                                const SizedBox(width: 10),
-                                Flexible(
-                                  child: Align(
-                                    alignment: Alignment.centerRight,
-                                    child: amount,
-                                  ),
-                                ),
-                              ],
-                            );
-                          },
+                            },
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ] else ...[
-                const SizedBox(height: 8),
-                info(Icons.description_outlined, 'No quotation yet'),
-              ],
-              if (activity != null) ...[
-                const SizedBox(height: 4),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.access_time, size: 16, color: palette.secondary),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Last activity: $activity',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: palette.secondary,
+                ] else ...[
+                  const SizedBox(height: 8),
+                  info(Icons.description_outlined, 'No quotation yet'),
+                ],
+                if (activity != null) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.access_time,
+                        size: 16,
+                        color: palette.secondary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Last activity: $activity',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: palette.secondary,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
+                  ),
+                ],
+              ],
+              if (onNewQuotation != null || onViewQuotations != null)
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    if (onViewQuotations != null)
+                      TextButton(
+                        onPressed: onViewQuotations,
+                        child: const Text('Quotations'),
+                      ),
+                    if (onNewQuotation != null)
+                      TextButton.icon(
+                        onPressed: onNewQuotation,
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text('New Quotation'),
+                      ),
                   ],
                 ),
-              ],
             ],
           ),
         ),
@@ -913,29 +1319,57 @@ Widget select<T>(
   ValueChanged<T> onChanged, {
   String? errorText,
   FocusNode? focusNode,
-}) => DropdownButtonFormField<T>(
-  key: ValueKey((label, value)),
-  initialValue: value,
-  focusNode: focusNode,
-  isExpanded: true,
-  itemHeight: null,
-  decoration: InputDecoration(labelText: label, errorText: errorText),
-  items: [
-    for (final entry in choices.entries)
-      DropdownMenuItem(
-        value: entry.key,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 48),
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Text(entry.value),
-          ),
-        ),
+  bool compact = true,
+  bool showLabel = true,
+  bool enabled = true,
+}) => Builder(
+  builder: (context) => SizedBox(
+    key: ValueKey(('control', label, value)),
+    height: errorText == null ? controlHeight(context) : null,
+    child: DropdownButtonFormField<T>(
+      key: ValueKey((label, value)),
+      initialValue: value,
+      focusNode: focusNode,
+      isExpanded: true,
+      itemHeight: null,
+      decoration: controlDecoration(
+        label: showLabel ? label : null,
+        error: errorText,
       ),
-  ],
-  onChanged: (value) {
-    if (value != null) onChanged(value);
-  },
+      selectedItemBuilder: compact
+          ? (context) => [
+              for (final label in choices.values)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                ),
+            ]
+          : null,
+      items: [
+        for (final entry in choices.entries)
+          DropdownMenuItem(
+            value: entry.key,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: appControlHeight),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(entry.value),
+              ),
+            ),
+          ),
+      ],
+      onChanged: !enabled
+          ? null
+          : (value) {
+              if (value != null) onChanged(value);
+            },
+    ),
+  ),
 );
 
 class FieldSpec {
@@ -946,10 +1380,12 @@ class FieldSpec {
     this.email = false,
     this.phone = false,
     this.validate,
+    this.choices,
   });
   final String label, initial;
   final bool numeric, email, phone;
   final String? Function(String)? validate;
+  final Map<String, String>? choices;
 }
 
 Future<T?> entryDialog<T>(
@@ -959,6 +1395,7 @@ Future<T?> entryDialog<T>(
   Future<T> Function(List<String>) commit, {
   Widget? header,
   String action = 'Save',
+  AppModalTone tone = AppModalTone.confirmation,
 }) {
   return showDialog<T>(
     context: context,
@@ -968,6 +1405,7 @@ Future<T?> entryDialog<T>(
       commit: commit,
       header: header,
       action: action,
+      tone: tone,
     ),
   );
 }
@@ -979,8 +1417,10 @@ class _EntryDialog<T> extends StatefulWidget {
     required this.commit,
     this.header,
     required this.action,
+    required this.tone,
   });
   final String title, action;
+  final AppModalTone tone;
   final List<FieldSpec> fields;
   final Future<T> Function(List<String>) commit;
   final Widget? header;
@@ -1047,60 +1487,95 @@ class _EntryDialogState<T> extends State<_EntryDialog<T>> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.title),
-    scrollable: true,
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (widget.header != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: widget.header!,
-          ),
-        for (var i = 0; i < values.length; i++)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: TextField(
-              controller: values[i],
-              focusNode: focus[i],
-              enabled: !busy,
-              decoration: InputDecoration(
-                labelText: widget.fields[i].label,
-                errorText: fieldErrors[i],
-              ),
-              onChanged: (_) {
-                if (fieldErrors.containsKey(i)) {
-                  setState(() => fieldErrors.remove(i));
-                }
-              },
-              keyboardType: widget.fields[i].numeric
-                  ? const TextInputType.numberWithOptions(decimal: true)
-                  : widget.fields[i].email
-                  ? TextInputType.emailAddress
-                  : widget.fields[i].phone
-                  ? TextInputType.phone
-                  : TextInputType.text,
+  Widget build(BuildContext context) => PopScope<T>(
+    canPop: !busy,
+    child: AppModal(
+      title: widget.title,
+      tone: widget.tone,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.header != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: widget.header!,
             ),
-          ),
-        if (error != null)
-          Text(
-            error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
+          for (var i = 0; i < values.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: widget.fields[i].choices != null
+                  ? select<String>(
+                      widget.fields[i].label,
+                      values[i].text,
+                      widget.fields[i].choices!,
+                      (value) => setState(() => values[i].text = value),
+                      enabled: !busy,
+                      errorText: fieldErrors[i],
+                      focusNode: focus[i],
+                    )
+                  : TextField(
+                      controller: values[i],
+                      focusNode: focus[i],
+                      enabled: !busy,
+                      decoration: controlDecoration(
+                        label: widget.fields[i].label,
+                        error: fieldErrors[i],
+                      ),
+                      onChanged: (_) {
+                        if (fieldErrors.containsKey(i)) {
+                          setState(() => fieldErrors.remove(i));
+                        }
+                      },
+                      keyboardType: widget.fields[i].numeric
+                          ? const TextInputType.numberWithOptions(decimal: true)
+                          : widget.fields[i].email
+                          ? TextInputType.emailAddress
+                          : widget.fields[i].phone
+                          ? TextInputType.phone
+                          : TextInputType.text,
+                    ),
+            ),
+          if (error != null)
+            Semantics(
+              liveRegion: true,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.error_outline,
+                    size: 18,
+                    color: Color(0xffb42318),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      error!,
+                      style: const TextStyle(color: Color(0xffb42318)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: busy ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: busy ? null : submit,
+          style: widget.tone == AppModalTone.destructive
+              ? FilledButton.styleFrom(
+                  backgroundColor: const Color(0xffb42318),
+                  foregroundColor: Colors.white,
+                )
+              : null,
+          child: Text(busy ? 'Working…' : widget.action),
+        ),
       ],
     ),
-    actions: [
-      TextButton(
-        onPressed: busy ? null : () => Navigator.pop(context),
-        child: const Text('Cancel'),
-      ),
-      FilledButton(
-        onPressed: busy ? null : submit,
-        child: Text(busy ? 'Working…' : widget.action),
-      ),
-    ],
   );
 }
 
@@ -1286,18 +1761,12 @@ class MaterialBreakdown extends StatelessWidget {
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
-          if (line['temporary'] == true ||
-              (line['extra'] == true && (line['panel'] as int? ?? 0) > 0)) ...[
+          if (line['extra'] == true && (line['panel'] as int? ?? 0) > 0) ...[
             const SizedBox(height: 6),
             Wrap(
               spacing: 6,
               runSpacing: 6,
               children: [
-                if (line['temporary'] == true)
-                  RecordLabel(
-                    sample ? 'Sample price' : 'Unverified price',
-                    tone: LabelTone.warning,
-                  ),
                 if (line['extra'] == true && (line['panel'] as int? ?? 0) > 0)
                   const RecordLabel('Extra material'),
               ],
@@ -1309,7 +1778,6 @@ class MaterialBreakdown extends StatelessWidget {
   }
 
   Widget stockPlan(BuildContext context, RecordRow line) {
-    final patterns = <String, int>{};
     final bars = line['bars'] as List;
     final stockSize = line['stockLength'] as int;
     var required = 0;
@@ -1317,18 +1785,6 @@ class MaterialBreakdown extends StatelessWidget {
       final cuts = rows(bar);
       final used = cuts.fold<int>(0, (sum, cut) => sum + (cut['mm'] as int));
       required += used;
-      final description = cuts.isEmpty
-          ? 'Reserved without assigned cuts'
-          : cuts
-                .map((cut) {
-                  final panel = cut['panel'] as int;
-                  final owner = panel == 0 ? 'Shared' : 'Panel $panel';
-                  return '$owner · ${quantity(cut['mm'] as int)} m';
-                })
-                .join(' + ');
-      final pattern =
-          '$description · ${quantity(stockSize - used)} m remaining';
-      patterns.update(pattern, (count) => count + 1, ifAbsent: () => 1);
     }
     final palette = SteelPalette.of(context);
     return Container(
@@ -1339,6 +1795,7 @@ class MaterialBreakdown extends StatelessWidget {
         border: Border.all(color: palette.border),
       ),
       child: ExpansionTile(
+        dense: true,
         tilePadding: const EdgeInsets.symmetric(horizontal: 12),
         childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
         expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1347,15 +1804,67 @@ class MaterialBreakdown extends StatelessWidget {
           style: Theme.of(context).textTheme.titleSmall,
         ),
         subtitle: Text(
-          '${quantity(stockSize)} m stock · ${bars.length} pieces\n${quantity(required)} m required · ${quantity(stockSize * bars.length - required)} m remaining',
+          '${bars.length} × ${quantity(stockSize)} m stock\nRequired ${quantity(required)} m · Remaining ${quantity(stockSize * bars.length - required)} m',
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: palette.secondary),
         ),
         children: [
-          for (final pattern in patterns.entries)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5),
-              child: Text('${pattern.value} × ${pattern.key}'),
+          for (final (index, bar) in bars.indexed)
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: palette.border)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Piece ${index + 1}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${quantity(stockSize - rows(bar).fold<int>(0, (sum, cut) => sum + (cut['mm'] as int)))} m remaining',
+                        style: TextStyle(
+                          color: palette.secondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (rows(bar).isEmpty)
+                    const Text(
+                      'Reserved without assigned cuts',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  for (final cut in rows(bar))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              cut['panel'] == 0
+                                  ? 'Shared'
+                                  : 'Panel ${cut['panel']}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          Text(
+                            '${quantity(cut['mm'] as int)} m',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
             ),
         ],
       ),

@@ -153,8 +153,14 @@ int? stockLength(RecordRow material) {
       standardStockLengths[material['code']] ??
       material['stock_length_mm'] as int?;
   if (configured != null) return configured;
+  final name = input(material, 'name').toLowerCase();
+  final category = input(material, 'category').toUpperCase();
   return input(material, 'unit').toLowerCase() == 'pc' &&
-          _sixMetreStockName.hasMatch(input(material, 'name'))
+          (_sixMetreStockName.hasMatch(name) ||
+              name.contains('pipe') ||
+              ((category == 'BARS' ||
+                      input(material, 'code').startsWith('BARS-')) &&
+                  !name.contains('bottom')))
       ? 6000
       : null;
 }
@@ -240,9 +246,13 @@ class Costing {
       throw const RuleError('Combined panel width cannot exceed 100 metres.');
     }
     final tallest = height.reduce((a, b) => a > b ? a : b);
-    if (panels.length > 1) {
-      validateOpening(draft, 'openingWidth', combinedWidth);
-      validateOpening(draft, 'openingHeight', tallest);
+    for (final (key, expected) in [
+      ('openingWidth', combinedWidth),
+      ('openingHeight', tallest),
+    ]) {
+      if (panels.length > 1 || input(draft, key).trim().isNotEmpty) {
+        validateOpening(draft, key, expected);
+      }
     }
     final guide = [
       8,
@@ -250,7 +260,10 @@ class Costing {
       12,
       14,
     ].where((ft) => ft * 3048 >= tallest * 10).firstOrNull;
-    final plate = draft['plate'] as int;
+    final plate = draft['plate'];
+    if (plate is! int || (plate != 13 && plate != 14)) {
+      throw const RuleError('Select a supported plate size: 13 or 14 inches.');
+    }
     final materials = {for (final row in catalog) row['code'] as String: row};
     final lines = <RecordRow>[];
     final panelMaterials = List.filled(panels.length, 0);
@@ -303,7 +316,7 @@ class Costing {
         'total': amount,
         'panel': panel,
         'extra': extra,
-        'temporary': material['temporary'] == 1,
+        'temporary': false,
         if (bars != null) ...{
           'stockLength': stockSize,
           'bars': [
@@ -359,6 +372,16 @@ class Costing {
         throw const RuleError('Enter a whole slat count from 1 to 200,000.');
       }
       final thickness = input(p, 'thickness'), color = input(p, 'color');
+      if (!const ['0.4', '0.5'].contains(thickness)) {
+        throw const RuleError(
+          'Select a supported slat thickness: 0.4 or 0.5 mm.',
+        );
+      }
+      if (!const ['Silver', 'Blue', 'Beige'].contains(color)) {
+        throw const RuleError(
+          'Select a supported slat color: Silver, Blue, or Beige.',
+        );
+      }
       final slat =
           'SLAT-${thickness.replaceAll('.', '')}-${color == 'Silver' ? 'PLAIN' : 'COLOR'}';
       void part(

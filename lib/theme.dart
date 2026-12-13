@@ -1,5 +1,33 @@
 import 'package:material_ui/material_ui.dart';
 
+const appControlHeight = 48.0;
+const appControlMinSize = Size(appControlHeight, appControlHeight);
+const appControlRadius = 12.0;
+const appControlPadding = EdgeInsets.symmetric(horizontal: 12, vertical: 12);
+
+double controlHeight(BuildContext context) =>
+    appControlHeight / 2 +
+    MediaQuery.textScalerOf(context).scale(appControlHeight / 2);
+
+InputDecoration controlDecoration({
+  String? label,
+  String? hint,
+  String? error,
+  String? prefixText,
+  Widget? prefixIcon,
+  Widget? suffixIcon,
+}) => InputDecoration(
+  labelText: label,
+  hintText: hint,
+  errorText: error,
+  prefixText: prefixText,
+  prefixIcon: prefixIcon,
+  suffixIcon: suffixIcon,
+  isDense: true,
+  constraints: const BoxConstraints(minHeight: appControlHeight),
+  contentPadding: appControlPadding,
+);
+
 class SteelPalette {
   const SteelPalette(this.dark);
 
@@ -83,7 +111,7 @@ ThemeData steelTheme(Brightness brightness) {
         error: palette.error,
       );
   final base = ThemeData(colorScheme: scheme, fontFamily: 'Roboto');
-  final radius = BorderRadius.circular(12);
+  final radius = BorderRadius.circular(appControlRadius);
   final buttonShape = RoundedRectangleBorder(borderRadius: radius);
   OutlineInputBorder fieldBorder(Color color, [double width = 1]) =>
       OutlineInputBorder(
@@ -171,6 +199,8 @@ ThemeData steelTheme(Brightness brightness) {
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
+      isDense: true,
+      constraints: const BoxConstraints(minHeight: appControlHeight),
       filled: true,
       fillColor: palette.panel,
       labelStyle: TextStyle(color: palette.secondary),
@@ -184,7 +214,7 @@ ThemeData steelTheme(Brightness brightness) {
       prefixIconColor: palette.secondary,
       errorStyle: TextStyle(color: palette.error),
       errorMaxLines: 4,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+      contentPadding: appControlPadding,
       border: fieldBorder(palette.controlBorder),
       enabledBorder: fieldBorder(palette.controlBorder),
       focusedBorder: fieldBorder(palette.focus, 2),
@@ -204,7 +234,7 @@ ThemeData steelTheme(Brightness brightness) {
     filledButtonTheme: FilledButtonThemeData(
       style:
           FilledButton.styleFrom(
-            minimumSize: const Size(48, 48),
+            minimumSize: appControlMinSize,
             shape: buttonShape,
             elevation: 2,
             shadowColor: palette.shadow,
@@ -230,7 +260,7 @@ ThemeData steelTheme(Brightness brightness) {
             backgroundColor: palette.selected,
             disabledForegroundColor: palette.disabledInk,
             disabledBackgroundColor: palette.disabledFill,
-            minimumSize: const Size(48, 48),
+            minimumSize: appControlMinSize,
             shape: buttonShape,
           ).copyWith(
             overlayColor: buttonOverlay,
@@ -247,13 +277,13 @@ ThemeData steelTheme(Brightness brightness) {
       style: TextButton.styleFrom(
         foregroundColor: palette.totalInk,
         disabledForegroundColor: palette.disabledInk,
-        minimumSize: const Size(48, 48),
+        minimumSize: appControlMinSize,
         shape: buttonShape,
       ).copyWith(overlayColor: buttonOverlay),
     ),
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(
-        minimumSize: const Size(48, 48),
+        minimumSize: appControlMinSize,
         disabledForegroundColor: palette.disabledInk,
       ),
     ),

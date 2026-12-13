@@ -5,9 +5,22 @@ const standardStockLengths = {'BARREL-PIPE-S20': 6000, 'BARS-SQUARE-05': 6000};
 typedef StockCut = ({int panel, int millimetres});
 
 List<List<StockCut>> planStock(int length, List<StockCut> cuts) {
+  if (length <= 0)
+    throw ArgumentError.value(
+      length,
+      'length',
+      'Stock length must be positive.',
+    );
   final full = <List<StockCut>>[];
   final residual = <StockCut>[];
   for (final cut in cuts) {
+    if (cut.panel < 1 || cut.millimetres <= 0 || cut.millimetres > length) {
+      throw ArgumentError.value(
+        cut,
+        'cut',
+        'Cuts must fit a whole stock piece and belong to a panel.',
+      );
+    }
     if (cut.millimetres == length) {
       full.add([cut]);
     } else {
