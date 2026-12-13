@@ -133,7 +133,7 @@ RecordRow newDraft(int project) => {
   'shared': <String, Object?>{},
   'labor': '0',
   'expenses': '0',
-  'markup': '0',
+  'markup': '10',
   'discount': '0',
 };
 

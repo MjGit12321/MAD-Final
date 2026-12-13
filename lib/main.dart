@@ -790,7 +790,7 @@ class _WorkspaceState extends State<Workspace> {
           ),
           const SizedBox(height: 6),
           const Text(
-            'Each workspace stores its records separately. Both catalogs include fictional sample prices you can replace in Materials.',
+            'Each workspace stores its records separately. Work records use available workshop-confirmed prices; other rates are marked Sample price. Update prices in Materials.',
           ),
           const SizedBox(height: 10),
           OutlinedButton(

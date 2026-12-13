@@ -6,7 +6,33 @@ import 'package:sqflite/sqflite.dart';
 import 'costing.dart';
 import 'stock.dart';
 
-const statuses = ['Awaiting feedback', 'Approved', 'For revision'];
+const revisedStatus = 'Revised';
+const statuses = [
+  'Awaiting feedback',
+  'Approved',
+  'For revision',
+  revisedStatus,
+];
+// Workshop rates documented in the DAD project, in centavos.
+const workshopPrices = {
+  'SLAT-04-PLAIN': 3200,
+  'SLAT-04-COLOR': 3300,
+  'SLAT-05-PLAIN': 4200,
+  'SLAT-05-COLOR': 4300,
+  'FOOTBOLT': 4500,
+  'GUIDE-8FT': 24400,
+  'CENTER-GUIDE-8FT': 48800,
+  'SPRING-A': 40800,
+  'SPRING-E': 40800,
+  'SPRING-I': 40800,
+  'BARS-SQUARE-05': 14000,
+  'BARREL-PIPE-S20': 66000,
+  'ROLLER': 4200,
+  'SIDE-PLATE-13': 28400,
+  'SIDE-PLATE-14': 28400,
+  'CENTER-PLATE-13': 28400,
+  'CENTER-PLATE-14': 28400,
+};
 const categories = [
   'BARS',
   'SLATS',
@@ -42,7 +68,7 @@ class SteelStore {
         sample ? 'joss-steel-sample.sqlite' : 'joss-steel.sqlite',
       ),
       options: OpenDatabaseOptions(
-        version: 4,
+        version: 5,
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
         onUpgrade: (db, oldVersion, _) async {
           if (oldVersion < 2) {
@@ -97,12 +123,22 @@ class SteelStore {
               );
             }
           }
+          if (oldVersion < 5 && !sample) {
+            for (final entry in workshopPrices.entries) {
+              await db.update(
+                'materials',
+                {'price': entry.value, 'temporary': 0},
+                where: 'code = ? AND (temporary = 1 OR price IS NULL)',
+                whereArgs: [entry.key],
+              );
+            }
+          }
         },
         onCreate: (db, _) async {
           for (final sql in _schema) {
             await db.execute(sql);
           }
-          for (final row in sampleCatalog) {
+          for (final row in referenceCatalog(sample)) {
             await db.insert('materials', row);
           }
           if (sample) await _seedSample(db);
@@ -152,10 +188,9 @@ class SteelStore {
             !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email))) {
       throw const RuleError('Enter a valid email address.');
     }
-    if (phone.isNotEmpty &&
-        (!RegExp(r'^\+?[0-9 ()-]+$').hasMatch(phone) ||
-            phone.replaceAll(RegExp(r'\D'), '').length < 7 ||
-            phone.replaceAll(RegExp(r'\D'), '').length > 15)) {
+    if (!RegExp(r'^\+?[0-9 ()-]+$').hasMatch(phone) ||
+        phone.replaceAll(RegExp(r'\D'), '').length < 7 ||
+        phone.replaceAll(RegExp(r'\D'), '').length > 15) {
       throw const RuleError('Enter a valid phone number (7–15 digits).');
     }
     return {'name': name, 'email': email, 'phone': phone};
@@ -525,7 +560,7 @@ class SteelStore {
       ...updates,
       'current': amount,
       'revision': revision,
-      'status': statuses.first,
+      'status': revisedStatus,
       'updated': timestamp,
     });
     await tx.insert('revisions', {
@@ -667,8 +702,10 @@ List<RecordRow> referenceCatalog(bool sample) {
     'category': category,
     'name': name,
     'unit': unit,
-    'price': sample ? (bakeryRates[code] ?? demo) * 100 : null,
-    'temporary': sample ? 1 : 0,
+    'price': !sample && workshopPrices.containsKey(code)
+        ? workshopPrices[code]
+        : (bakeryRates[code] ?? demo) * 100,
+    'temporary': !sample && workshopPrices.containsKey(code) ? 0 : 1,
     'stock_length_mm': standardStockLengths[code],
   };
   return [
@@ -733,7 +770,7 @@ Future<void> _seedSample(DatabaseExecutor db) async {
   final workshop = await db.insert('customers', {
     'name': 'Cedar Workshop (sample)',
     'email': '',
-    'phone': '',
+    'phone': '09171234568',
   });
   final project = await db.insert('projects', {
     'customer_id': bakery,
