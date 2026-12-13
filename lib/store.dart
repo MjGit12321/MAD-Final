@@ -49,6 +49,28 @@ const confirmedWorkshopPrices = {
   'CENTER-PLATE-13': 28400,
   'CENTER-PLATE-14': 28400,
 };
+// Remaining DAD rates retain their placeholder status until confirmed by staff.
+const dadCatalogPrices = {
+  ...confirmedWorkshopPrices,
+  'BOTTOM': 6500,
+  'GUIDE-10FT': 30000,
+  'GUIDE-12FT': 35000,
+  'GUIDE-14FT': 40000,
+  'CENTER-GUIDE-10FT': 30000,
+  'CENTER-GUIDE-12FT': 35000,
+  'CENTER-GUIDE-14FT': 40000,
+  'SPRING-B': 40000,
+  'SPRING-C': 45000,
+  'SPRING-D': 50000,
+  'SPRING-F': 60000,
+  'SPRING-G': 65000,
+  'SPRING-H': 70000,
+  'SPRING-J': 50000,
+  'SPRING-K': 55000,
+  'SPRING-L': 60000,
+  'SPRING-M': 90000,
+  'LOCK': 15000,
+};
 String? customerPhoneError(String raw) {
   final phone = raw.trim();
   final digits = phone.replaceAll(RegExp(r'\D'), '').length;
@@ -82,7 +104,7 @@ class SteelStore {
         sample ? 'joss-steel-sample.sqlite' : 'joss-steel.sqlite',
       ),
       options: OpenDatabaseOptions(
-        version: 6,
+        version: 7,
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
         onUpgrade: (db, oldVersion, _) async {
           if (oldVersion < 2) {
@@ -145,6 +167,21 @@ class SteelStore {
               }
             }
           }
+          if (oldVersion < 7 && !sample) {
+            for (final entry in dadCatalogPrices.entries) {
+              await db.update(
+                'materials',
+                {
+                  'price': entry.value,
+                  'temporary': confirmedWorkshopPrices.containsKey(entry.key)
+                      ? 0
+                      : 1,
+                },
+                where: 'code = ? AND (price IS NULL OR temporary = 1)',
+                whereArgs: [entry.key],
+              );
+            }
+          }
         },
         onCreate: (db, _) async {
           for (final sql in _schema) {
@@ -162,6 +199,158 @@ class SteelStore {
 
   Future<List<RecordRow>> materials() =>
       db.query('materials', orderBy: 'category, name COLLATE NOCASE');
+
+  Future<void> ensureStarterRecords() => db.transaction((tx) async {
+    const key = 'starter-customers-v1';
+    if ((await tx.query(
+      'settings',
+      where: 'key = ?',
+      whereArgs: [key],
+    )).isNotEmpty) {
+      return;
+    }
+    const records = [
+      (
+        'Ana Reyes',
+        'ana.reyes@example.test',
+        '09170000001',
+        'Suncrest Bakery Storefront',
+        'Suncrest Bakery',
+        '12 Sunrise Street, Quezon City',
+      ),
+      (
+        'Miguel Santos',
+        'miguel.santos@example.test',
+        '09170000002',
+        'Santos Garage Door',
+        'Santos Residence',
+        '28 Acacia Lane, Pasig City',
+      ),
+      (
+        'Carla Mendoza',
+        'carla.mendoza@example.test',
+        '09170000003',
+        'Mendoza Shop Entrance',
+        'Mendoza Trading',
+        '45 Market Road, Marikina City',
+      ),
+    ];
+    for (final (name, email, phone, project, company, address) in records) {
+      final existing = await tx.query(
+        'customers',
+        where: 'email = ? COLLATE NOCASE',
+        whereArgs: [email],
+        limit: 1,
+      );
+      final customer = existing.isEmpty
+          ? await tx.insert('customers', _contact(name, email, phone))
+          : existing.single['id'] as int;
+      final projects = await tx.query(
+        'projects',
+        where: 'customer_id = ? AND name = ? COLLATE NOCASE',
+        whereArgs: [customer, project],
+        limit: 1,
+      );
+      if (projects.isEmpty) {
+        await tx.insert('projects', {
+          'customer_id': customer,
+          ..._projectFields(project, company, address),
+        });
+      }
+    }
+    await tx.insert('settings', {'key': key, 'value': 'complete'});
+  });
+
+  Future<void> ensureStarterQuotations() => db.transaction((tx) async {
+    const key = 'starter-quotations-v1';
+    if ((await tx.query(
+      'settings',
+      where: 'key = ?',
+      whereArgs: [key],
+    )).isNotEmpty) {
+      return;
+    }
+    const inputs = [
+      (
+        'ana.reyes@example.test',
+        'Suncrest Bakery Storefront',
+        '2',
+        '3',
+        '1200',
+        '300',
+      ),
+      (
+        'miguel.santos@example.test',
+        'Santos Garage Door',
+        '2.4',
+        '2.8',
+        '1000',
+        '250',
+      ),
+      (
+        'carla.mendoza@example.test',
+        'Mendoza Shop Entrance',
+        '2.2',
+        '3.2',
+        '1500',
+        '350',
+      ),
+    ];
+    for (final (email, name, height, width, labor, expenses) in inputs) {
+      final matches = await tx.rawQuery(
+        '''
+        SELECT p.* FROM projects p JOIN customers c ON c.id = p.customer_id
+        WHERE c.email = ? COLLATE NOCASE AND p.name = ? COLLATE NOCASE
+      ''',
+        [email, name],
+      );
+      if (matches.isEmpty) continue;
+      final project = matches.first;
+      final projectId = project['id'] as int;
+      final existing = await tx.rawQuery(
+        '''
+        SELECT q.id FROM quotations q JOIN estimates e ON e.id = q.estimate_id
+        WHERE e.project_id = ? LIMIT 1
+      ''',
+        [projectId],
+      );
+      if (existing.isNotEmpty) continue;
+      final draft = newDraft(projectId)
+        ..addAll({'labor': labor, 'expenses': expenses});
+      rows(draft['panels']).single.addAll({'height': height, 'width': width});
+      final (cost, _) = await _priceQuotation(tx, draft);
+      final timestamp = now();
+      // Explicit fictional starter history retains every price-verification flag.
+      // Normal quotation issuance continues to enforce _verifyIssuePrices.
+      final estimate = await tx.insert('estimates', {
+        'project_id': projectId,
+        'inputs': jsonEncode(draft),
+        'cost': jsonEncode(cost),
+        'created': timestamp,
+        'rule_version': currentRuleVersion,
+        'document': jsonEncode(await _projectDocument(tx, projectId)),
+      });
+      final next = (project['next_quote'] as int) + 1;
+      await tx.update(
+        'projects',
+        {'next_quote': next},
+        where: 'id = ?',
+        whereArgs: [projectId],
+      );
+      await tx.insert('quotations', {
+        'estimate_id': estimate,
+        'original_estimate_id': estimate,
+        'name': '$name - Starter quotation $next',
+        'number': next,
+        'original': cost['quoted'],
+        'current': cost['quoted'],
+        'remarks': 'Fictional starter quotation using DAD catalog rates.',
+        'updated': timestamp,
+      });
+    }
+    await tx.insert('settings', {'key': key, 'value': 'complete'});
+  });
+
   Future<List<RecordRow>> customers() =>
       db.query('customers', orderBy: 'name COLLATE NOCASE');
   Future<List<RecordRow>> projects() => db.rawQuery(
@@ -750,8 +939,8 @@ List<RecordRow> referenceCatalog(bool sample) {
     'unit': unit,
     'price': sample
         ? (bakeryRates[code] ?? demo) * 100
-        : confirmedWorkshopPrices[code],
-    'temporary': sample ? 1 : 0,
+        : dadCatalogPrices[code],
+    'temporary': sample || !confirmedWorkshopPrices.containsKey(code) ? 1 : 0,
     'stock_length_mm': standardStockLengths[code],
   };
   return [

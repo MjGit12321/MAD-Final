@@ -31,6 +31,7 @@ class QuoteDetails extends StatefulWidget {
 class _QuoteDetailsState extends State<QuoteDetails> {
   late Future<(RecordRow, List<RecordRow>)> data = load();
   SteelStore get store => widget.store;
+  bool documentBusy = false;
 
   Future<(RecordRow, List<RecordRow>)> load() async {
     final quote = (await store.quotations()).firstWhere(
@@ -157,6 +158,72 @@ class _QuoteDetailsState extends State<QuoteDetails> {
     }
   }
 
+  Future<(Uint8List, String, bool)> pdfDocument(
+    RecordRow quote,
+    int estimateId,
+    int revision,
+    int amount,
+    String date,
+  ) async {
+    final estimate = await store.estimate(estimateId);
+    final cost = decode(estimate['cost']);
+    final bytes = await createPdf(
+      quotationDocument(quote, estimate),
+      cost,
+      revision,
+      amount,
+      date,
+      sample: widget.sample,
+    );
+    return (
+      bytes,
+      'Joss-Steel-Q${quote['id']}-R$revision.pdf',
+      store.unverifiedWorkPrices(cost).isNotEmpty,
+    );
+  }
+
+  Future<void> exportPdf(
+    RecordRow quote,
+    String date, {
+    required bool share,
+  }) async {
+    if (documentBusy) return;
+    setState(() => documentBusy = true);
+    try {
+      final (bytes, file, _) = await pdfDocument(
+        quote,
+        quote['estimate_id'] as int,
+        quote['revision'] as int,
+        quote['current'] as int,
+        date,
+      );
+      if (!mounted) return;
+      if (share) {
+        final anchor = context.findRenderObject();
+        await Printing.sharePdf(
+          bytes: bytes,
+          filename: file,
+          bounds: anchor is RenderBox
+              ? anchor.localToGlobal(Offset.zero) & anchor.size
+              : null,
+        );
+      } else {
+        await Printing.layoutPdf(name: file, onLayout: (_) async => bytes);
+      }
+    } catch (_) {
+      if (mounted) {
+        notify(
+          context,
+          share
+              ? 'The PDF could not be shared.'
+              : 'The PDF could not be saved or printed.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => documentBusy = false);
+    }
+  }
+
   Future<void> previewPdf(
     RecordRow quote,
     int estimateId,
@@ -164,20 +231,17 @@ class _QuoteDetailsState extends State<QuoteDetails> {
     int amount,
     String date,
   ) async {
+    if (documentBusy) return;
+    setState(() => documentBusy = true);
     try {
-      final estimate = await store.estimate(estimateId);
-      final cost = decode(estimate['cost']);
-      final legacyPrices = store.unverifiedWorkPrices(cost).isNotEmpty;
-      final bytes = await createPdf(
-        quotationDocument(quote, estimate),
-        cost,
+      final (bytes, file, legacyPrices) = await pdfDocument(
+        quote,
+        estimateId,
         revision,
         amount,
         date,
-        sample: widget.sample,
       );
       if (!mounted) return;
-      final file = 'Joss-Steel-Q${quote['id']}-R$revision.pdf';
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (context) => Scaffold(
@@ -267,6 +331,8 @@ class _QuoteDetailsState extends State<QuoteDetails> {
       );
     } catch (failure) {
       if (mounted) notify(context, failureMessage(failure));
+    } finally {
+      if (mounted) setState(() => documentBusy = false);
     }
   }
 
@@ -279,30 +345,55 @@ class _QuoteDetailsState extends State<QuoteDetails> {
     required String date,
     int? previous,
     String reason = '',
-  }) => RecordCard(
-    icon: Icons.history_outlined,
-    title: title,
-    subtitle: date.isEmpty ? null : dateLabel(date),
-    details: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  }) => card(
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              Icons.history_outlined,
+              size: 20,
+              color: SteelPalette.of(context).totalInk,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+          ],
+        ),
+        if (date.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(
+            dateLabel(date),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: SteelPalette.of(context).secondary),
+          ),
+        ],
+        const SizedBox(height: 8),
         if (previous != null) moneyRow(context, 'Previous amount', previous),
         moneyRow(
           context,
           previous == null ? 'Original amount' : 'New amount',
           amount,
         ),
-        if (reason.isNotEmpty) Text(reason),
+        if (reason.isNotEmpty) ...[const SizedBox(height: 6), Text(reason)],
         Wrap(
           spacing: 8,
+          runSpacing: 4,
           children: [
             TextButton(
               onPressed: () => viewVersion(estimate, revision, amount),
               child: const Text('View breakdown'),
             ),
             TextButton.icon(
-              onPressed: () =>
-                  previewPdf(quote, estimate, revision, amount, date),
+              onPressed: documentBusy
+                  ? null
+                  : () => previewPdf(quote, estimate, revision, amount, date),
               icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
               label: const Text('PDF'),
             ),
@@ -312,6 +403,106 @@ class _QuoteDetailsState extends State<QuoteDetails> {
     ),
   );
 
+  Widget infoRow(IconData icon, String text) => Padding(
+    padding: const EdgeInsets.only(bottom: 7),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 18, color: SteelPalette.of(context).secondary),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: Theme.of(context).textTheme.bodyMedium
+                ?.copyWith(color: SteelPalette.of(context).secondary),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget quotationActions(RecordRow quote, String date, bool unverified) {
+    final palette = SteelPalette.of(context);
+    return Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        FilledButton.icon(
+          onPressed: documentBusy
+              ? null
+              : () => previewPdf(
+                  quote,
+                  quote['estimate_id'] as int,
+                  quote['revision'] as int,
+                  quote['current'] as int,
+                  date,
+                ),
+          icon: const Icon(Icons.picture_as_pdf_outlined),
+          label: Text(documentBusy ? 'Preparing PDF…' : 'Preview PDF'),
+        ),
+        PopupMenuButton<String>(
+          tooltip: 'Quotation actions',
+          enabled: !documentBusy,
+          onSelected: (action) => switch (action) {
+            'print' => exportPdf(quote, date, share: false),
+            'share' => exportPdf(quote, date, share: true),
+            'discount' => discount(quote),
+            'revise' => revise(quote),
+            _ => feedback(quote),
+          },
+          itemBuilder: (_) => [
+            const PopupMenuItem(
+              value: 'print',
+              child: Text('Print / Save PDF'),
+            ),
+            const PopupMenuItem(value: 'share', child: Text('Share PDF')),
+            const PopupMenuDivider(),
+            const PopupMenuItem(
+              value: 'feedback',
+              child: Text('Customer feedback'),
+            ),
+            const PopupMenuItem(
+              value: 'revise',
+              child: Text('Revise estimate'),
+            ),
+            PopupMenuItem(
+              value: 'discount',
+              enabled: !unverified && (quote['current'] as int) > 0,
+              child: const Text('Apply discount'),
+            ),
+          ],
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: documentBusy ? palette.disabledFill : palette.panel,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: palette.controlBorder),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.more_horiz,
+                  size: 20,
+                  color: documentBusy ? palette.disabledInk : palette.ink,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'More',
+                  style: TextStyle(
+                    color: documentBusy ? palette.disabledInk : palette.ink,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: steelAppBar(
@@ -319,7 +510,7 @@ class _QuoteDetailsState extends State<QuoteDetails> {
       'Quotation',
       actions: [
         IconButton(
-          onPressed: refresh,
+          onPressed: documentBusy ? null : refresh,
           tooltip: 'Refresh quotation',
           icon: const Icon(Icons.refresh),
         ),
@@ -343,59 +534,117 @@ class _QuoteDetailsState extends State<QuoteDetails> {
         final originalDate = input(quote, 'original_date');
         final current = quote['current'] as int;
         final savedCost = decode(quote['cost']);
-        final legacyPrices = store.unverifiedWorkPrices(savedCost).isNotEmpty;
+        final unverified = store.unverifiedWorkPrices(savedCost).isNotEmpty;
         final savedAmount = savedCost['quoted'] as int;
+        final date = history.isEmpty
+            ? originalDate
+            : input(history.first, 'created');
         final palette = SteelPalette.of(context);
+        final theme = Theme.of(context);
         return ListView(
           padding: EdgeInsets.fromLTRB(
             16,
             16,
             16,
-            16 + MediaQuery.paddingOf(context).bottom,
+            24 + MediaQuery.paddingOf(context).bottom,
           ),
           children: [
+            quotationActions(quote, date, unverified),
+            const SizedBox(height: 14),
             TotalPanel(
               'Current quotation amount',
               current,
-              details: Wrap(
-                spacing: 4,
-                runSpacing: 4,
+              details: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  RecordLabel.status(input(quote, 'status')),
-                  RecordLabel('R${quote['revision']}'),
-                  if (widget.sample)
-                    const RecordLabel(
-                      'Sample workspace',
-                      tone: LabelTone.warning,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      RecordLabel('R${quote['revision']}'),
+                      RecordLabel.status(input(quote, 'status')),
+                    ],
+                  ),
+                  if (originalDate.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Created ${dateLabel(originalDate)}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: SteelPalette.navigationSecondary,
+                      ),
                     ),
+                  ],
                 ],
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 14),
+            if (unverified)
+              Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: palette.selected,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: palette.warmBorder),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.warning_amber_outlined,
+                          size: 20,
+                          color: palette.amberInk,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Unverified saved prices',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: palette.amberInk,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(legacyPriceRecovery),
+                    TextButton.icon(
+                      onPressed: documentBusy ? null : () => revise(quote),
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      label: const Text('Revise estimate'),
+                    ),
+                  ],
+                ),
+              ),
             card(
               Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
                     input(quote, 'name'),
-                    style: Theme.of(context).textTheme.titleLarge,
+                    style: theme.textTheme.titleMedium?.copyWith(height: 1.3),
                   ),
-                  const SizedBox(height: 8),
-                  for (final key in [
-                    'project_name',
-                    'customer',
-                    'company',
-                    'address',
+                  const SizedBox(height: 12),
+                  if (!input(quote, 'name').toLowerCase().contains(
+                    input(quote, 'project_name').toLowerCase(),
+                  ))
+                    infoRow(
+                      Icons.folder_outlined,
+                      input(quote, 'project_name'),
+                    ),
+                  for (final (key, icon) in [
+                    ('customer', Icons.person_outline),
+                    ('company', Icons.business_outlined),
+                    ('address', Icons.location_on_outlined),
+                    ('phone', Icons.phone_outlined),
+                    ('email', Icons.email_outlined),
                   ])
                     if (input(quote, key).isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text(
-                          input(quote, key),
-                          style: TextStyle(color: palette.secondary),
-                        ),
-                      ),
-                  const Divider(),
+                      infoRow(icon, input(quote, key)),
+                  const Divider(height: 20),
                   moneyRow(
                     context,
                     'Original amount',
@@ -411,71 +660,15 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                   ],
                   if (input(quote, 'remarks').isNotEmpty) ...[
                     const SizedBox(height: 8),
-                    Text(input(quote, 'remarks')),
+                    Text(
+                      input(quote, 'remarks'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: palette.secondary,
+                      ),
+                    ),
                   ],
                 ],
               ),
-            ),
-            if (legacyPrices)
-              card(
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const RecordLabel(
-                      'Unverified saved prices',
-                      tone: LabelTone.warning,
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(legacyPriceRecovery),
-                    TextButton(
-                      onPressed: () => revise(quote),
-                      child: const Text('Revise estimate'),
-                    ),
-                  ],
-                ),
-              ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  icon: const Icon(Icons.picture_as_pdf_outlined),
-                  label: const Text('Preview PDF'),
-                  onPressed: () => previewPdf(
-                    quote,
-                    quote['estimate_id'] as int,
-                    quote['revision'] as int,
-                    current,
-                    history.isEmpty
-                        ? originalDate
-                        : input(history.first, 'created'),
-                  ),
-                ),
-                PopupMenuButton<String>(
-                  tooltip: 'Quotation actions',
-                  onSelected: (action) => switch (action) {
-                    'discount' => discount(quote),
-                    'revise' => revise(quote),
-                    _ => feedback(quote),
-                  },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(
-                      value: 'feedback',
-                      child: Text('Customer feedback'),
-                    ),
-                    PopupMenuItem(
-                      value: 'discount',
-                      enabled: !legacyPrices,
-                      child: const Text('Apply discount'),
-                    ),
-                    if (!legacyPrices)
-                      const PopupMenuItem(
-                        value: 'revise',
-                        child: Text('Revise estimate'),
-                      ),
-                  ],
-                ),
-              ],
             ),
             heading(context, 'Revision history'),
             for (final revision in history)
@@ -497,19 +690,17 @@ class _QuoteDetailsState extends State<QuoteDetails> {
               amount: quote['original'] as int,
               date: originalDate,
             ),
+            heading(context, 'Saved estimate'),
             card(
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: const Text('Saved estimate'),
-                children: [
-                  CostSummary(
-                    savedCost,
-                    quotedAmount: current,
-                    sample: widget.sample,
-                  ),
-                ],
+              CostSummary(
+                savedCost,
+                quotedAmount: current,
+                sample: widget.sample,
+                compact: true,
+                showBreakdown: false,
               ),
             ),
+            card(MaterialBreakdown(savedCost, sample: widget.sample)),
           ],
         );
       },

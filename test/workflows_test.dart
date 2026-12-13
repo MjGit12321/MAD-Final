@@ -279,8 +279,10 @@ void main() {
           .singleWhere((line) => line['code'] == 'SPRING-H')['qty'],
       1000,
     );
+    final missingPrice = referenceCatalog(false);
+    missingPrice.firstWhere((row) => row['code'] == 'BOTTOM')['price'] = null;
     expect(
-      () => const Costing().calculate(draft, referenceCatalog(false)),
+      () => const Costing().calculate(draft, missingPrice),
       throwsA(isA<RuleError>()),
     );
     panel['adjust'] = {for (final part in partNames.keys) part: 'omit'};
@@ -545,6 +547,150 @@ void main() {
       await dir.delete(recursive: true);
     });
 
+    test(
+      'Starter records add three linked customers and projects only once',
+      () async {
+        var primary = await fresh(sample: false);
+        try {
+          final existing = await primary.addCustomer(
+            'Existing customer',
+            '',
+            '09171112222',
+          );
+          await primary.addProject(existing, 'Existing project', '', '');
+          await primary.ensureStarterRecords();
+          expect(await primary.customers(), hasLength(4));
+          final projects = await primary.projects();
+          expect(projects, hasLength(4));
+          expect(
+            projects.singleWhere(
+              (row) => row['name'] == 'Suncrest Bakery Storefront',
+            )['customer'],
+            'Ana Reyes',
+          );
+          expect(
+            projects.singleWhere(
+              (row) => row['name'] == 'Santos Garage Door',
+            )['customer'],
+            'Miguel Santos',
+          );
+          expect(
+            projects.singleWhere(
+              (row) => row['name'] == 'Mendoza Shop Entrance',
+            )['customer'],
+            'Carla Mendoza',
+          );
+          await primary.db.close();
+          primary = await fresh(sample: false);
+          await primary.ensureStarterRecords();
+          expect(await primary.customers(), hasLength(4));
+          expect(await primary.projects(), projects);
+          final removed = (await primary.customers()).singleWhere(
+            (row) => row['name'] == 'Ana Reyes',
+          );
+          await primary.db.delete(
+            'projects',
+            where: 'customer_id = ?',
+            whereArgs: [removed['id']],
+          );
+          await primary.deleteCustomer(removed);
+          await primary.ensureStarterRecords();
+          expect(await primary.customers(), hasLength(3));
+          expect(await primary.projects(), hasLength(3));
+        } finally {
+          await primary.db.close();
+        }
+      },
+    );
+
+    test('A failed starter project write rolls back all starter data and can retry', () async {
+      final primary = await fresh(sample: false);
+      try {
+        await primary.db.execute(
+          "CREATE TRIGGER reject_starter BEFORE INSERT ON projects BEGIN SELECT RAISE(ABORT, 'injected starter failure'); END",
+        );
+        await expectLater(primary.ensureStarterRecords(), throwsException);
+        expect(await primary.customers(), isEmpty);
+        expect(await primary.projects(), isEmpty);
+        expect(await primary.setting('starter-customers-v1'), isNull);
+        await primary.db.execute('DROP TRIGGER reject_starter');
+        await primary.ensureStarterRecords();
+        expect(await primary.customers(), hasLength(3));
+        expect(await primary.projects(), hasLength(3));
+      } finally {
+        await primary.db.close();
+      }
+    });
+
+    test('Each starter project receives one quotation with frozen costs and no duplicates', () async {
+      var primary = await fresh(sample: false);
+      try {
+        await primary.ensureStarterRecords();
+        await primary.ensureStarterQuotations();
+        final quotes = await primary.quotations();
+        expect(quotes, hasLength(3));
+        expect(quotes.map((row) => row['project_id']).toSet(), hasLength(3));
+        final snapshots = <int, RecordRow>{};
+        for (final quote in quotes) {
+          expect(quote['status'], 'Awaiting feedback');
+          expect(quote['revision'], 0);
+          expect(quote['number'], 1);
+          expect(quote['original'], quote['current']);
+          expect(quote['current'] as int, greaterThan(0));
+          expect(quote['remarks'], contains('Fictional starter quotation'));
+          final cost = decode(quote['cost']);
+          expect(cost['quoted'], quote['current']);
+          expect(rows(cost['lines']), isNotEmpty);
+          expect(primary.unverifiedWorkPrices(cost), contains('BOTTOM'));
+          final id = quote['estimate_id'] as int;
+          snapshots[id] = await primary.estimate(id);
+        }
+        await primary.setPrice('BOTTOM', '90');
+        await primary.db.close();
+        primary = await fresh(sample: false);
+        await primary.ensureStarterQuotations();
+        expect(await primary.quotations(), quotes);
+        for (final entry in snapshots.entries) {
+          expect(await primary.estimate(entry.key), entry.value);
+        }
+        await primary.db.delete(
+          'quotations',
+          where: 'id = ?',
+          whereArgs: [quotes.first['id']],
+        );
+        await primary.ensureStarterQuotations();
+        expect(await primary.quotations(), hasLength(2));
+      } finally {
+        await primary.db.close();
+      }
+    });
+
+    test(
+      'Starter quotation failure rolls back estimates, numbering and marker',
+      () async {
+        final primary = await fresh(sample: false);
+        try {
+          await primary.ensureStarterRecords();
+          await primary.db.execute(
+            "CREATE TRIGGER reject_starter_quote BEFORE INSERT ON quotations BEGIN SELECT RAISE(ABORT, 'injected starter quotation failure'); END",
+          );
+          await expectLater(primary.ensureStarterQuotations(), throwsException);
+          expect(await primary.quotations(), isEmpty);
+          expect(await primary.db.query('estimates'), isEmpty);
+          expect(
+            (await primary.projects()).every((row) => row['next_quote'] == 0),
+            isTrue,
+          );
+          expect(await primary.setting('starter-quotations-v1'), isNull);
+          await primary.db.execute('DROP TRIGGER reject_starter_quote');
+          await primary.ensureStarterQuotations();
+          expect(await primary.quotations(), hasLength(3));
+        } finally {
+          await primary.db.close();
+        }
+      },
+    );
+
     test('Sample and work records are isolated and sample revisions survive reopening', () async {
       final primary = await fresh(sample: false);
       expect(await primary.projects(), isEmpty);
@@ -703,7 +849,7 @@ void main() {
             await primary.db.setVersion(5);
             await primary.db.close();
             primary = await fresh(sample: false);
-            expect(await primary.db.getVersion(), 6);
+            expect(await primary.db.getVersion(), 7);
             expect(await primary.drafts(), hasLength(1));
             expect(await primary.drafts(converted: true), isEmpty);
             final catalog = {
@@ -744,7 +890,7 @@ void main() {
       await store.db.setVersion(1);
       await store.db.close();
       store = await fresh();
-      expect(await store.db.getVersion(), 6);
+      expect(await store.db.getVersion(), 7);
       expect(await store.drafts(), savedDrafts);
       expect(await store.history(quote['id'] as int), savedHistory);
       expect(await store.estimate(quote['estimate_id'] as int), savedEstimate);
@@ -764,6 +910,54 @@ void main() {
         (line) => line['name'] == 'Custom tube',
       );
       expect(custom['stock_length_mm'], 6000);
+    });
+
+    test('Version seven copies DAD rates and preserves manual prices and sample data', () async {
+      var primary = await fresh(sample: false);
+      try {
+        expect(
+          (await primary.materials()).every((row) => row['price'] != null),
+          isTrue,
+        );
+        await primary.setPrice('BOTTOM', '77');
+        await primary.db.update(
+          'materials',
+          {'price': null, 'temporary': 0},
+          where: 'code = ?',
+          whereArgs: ['SPRING-H'],
+        );
+        await primary.db.update(
+          'materials',
+          {'price': 99900, 'temporary': 1},
+          where: 'code = ?',
+          whereArgs: ['GUIDE-14FT'],
+        );
+        final sampleBefore = await store.materials();
+        await primary.db.setVersion(6);
+        await primary.db.close();
+        primary = await fresh(sample: false);
+        final catalog = {
+          for (final row in await primary.materials()) row['code']: row,
+        };
+        expect(catalog['BOTTOM']!['price'], 7700);
+        expect(catalog['BOTTOM']!['temporary'], 0);
+        expect(catalog['SPRING-H']!['price'], 70000);
+        expect(catalog['SPRING-H']!['temporary'], 1);
+        expect(catalog['GUIDE-14FT']!['price'], 40000);
+        expect(catalog['GUIDE-14FT']!['temporary'], 1);
+        expect(await store.materials(), sampleBefore);
+        await primary.setPrice('SPRING-H', '720');
+        await primary.db.close();
+        primary = await fresh(sample: false);
+        expect(
+          (await primary.materials()).singleWhere(
+            (row) => row['code'] == 'SPRING-H',
+          )['price'],
+          72000,
+        );
+      } finally {
+        await primary.db.close();
+      }
     });
 
     test('Version six migrates confirmed rates and blocks unverified work issuance', () async {
@@ -843,7 +1037,7 @@ void main() {
               confirmedWorkshopPrices[code],
               0,
             ),
-            _ => (sample['price'], 1),
+            _ => (dadCatalogPrices[code], 1),
           };
           expect(
             (actual['price'], actual['temporary']),

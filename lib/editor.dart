@@ -447,7 +447,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
   }
 
   Future<void> addExtra() async {
-    if (catalog.isEmpty) {
+    if (!catalog.any(availableExtra)) {
       notify(context, 'No additional materials are available.');
       return;
     }
@@ -869,7 +869,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
     Align(
       alignment: Alignment.centerLeft,
       child: OutlinedButton.icon(
-        onPressed: addExtra,
+        onPressed: busy || !catalog.any(availableExtra) ? null : addExtra,
         icon: const Icon(Icons.add),
         label: const Text('Add extra material'),
       ),
@@ -1017,7 +1017,7 @@ class _QuoteEditorState extends State<QuoteEditor> {
           actions: [
             if (widget.draft != null)
               IconButton(
-                onPressed: compare,
+                onPressed: busy ? null : compare,
                 tooltip: 'Draft version history',
                 icon: const Icon(Icons.history_outlined),
               ),
@@ -1258,6 +1258,11 @@ Iterable<Widget> _describeDraft(RecordRow draft) sync* {
   }
 }
 
+bool availableExtra(RecordRow row) {
+  final stock = stockLength(row);
+  return row['code'] != 'LOCK' && (stock == null || supportsStock(row, stock));
+}
+
 class _ExtraPicker extends StatefulWidget {
   const _ExtraPicker(this.catalog, {required this.sample});
   final bool sample;
@@ -1269,9 +1274,7 @@ class _ExtraPicker extends StatefulWidget {
 class _ExtraPickerState extends State<_ExtraPicker> {
   String search = '';
   Iterable<RecordRow> get matching => widget.catalog.where((row) {
-    final stock = stockLength(row);
-    return row['code'] != 'LOCK' &&
-        (stock == null || supportsStock(row, stock)) &&
+    return availableExtra(row) &&
         '${row['name']} ${row['code']}'.toLowerCase().contains(search);
   });
 

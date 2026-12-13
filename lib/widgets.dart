@@ -104,7 +104,7 @@ class RecordLabel extends StatelessWidget {
         key: key,
         tone: status == 'Approved'
             ? LabelTone.success
-            : status == 'For revision'
+            : status == 'For revision' || status == 'Awaiting feedback'
             ? LabelTone.warning
             : status == 'Revised'
             ? LabelTone.steel
@@ -150,6 +150,63 @@ class RecordLabel extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class QuotationStatusRow extends StatelessWidget {
+  const QuotationStatusRow({
+    super.key,
+    required this.revision,
+    required this.status,
+    required this.amount,
+  });
+  final int revision, amount;
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final badgeStyle = DefaultTextStyle.of(context).style
+        .copyWith(fontSize: 12, fontWeight: FontWeight.w700);
+    final priceStyle = theme.textTheme.titleMedium!.copyWith(
+      fontSize: 18,
+      fontWeight: FontWeight.w800,
+      color: SteelPalette.of(context).ink,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    double textWidth(String value, TextStyle style) {
+      final painter = TextPainter(
+        text: TextSpan(text: value, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      final width = painter.width;
+      painter.dispose();
+      return width;
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final badges = Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [RecordLabel('R$revision'), RecordLabel.status(status)],
+        );
+        final price = Amount(amount, style: priceStyle);
+        final required =
+            textWidth('R$revision', badgeStyle) +
+            textWidth(status, badgeStyle) +
+            textWidth(peso(amount), priceStyle) +
+            58;
+        if (constraints.maxWidth >= required) {
+          return Row(children: [badges, const Spacer(), price]);
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [badges, const SizedBox(height: 8), price],
+        );
+      },
     );
   }
 }
@@ -269,6 +326,215 @@ Widget moneyRow(BuildContext context, String label, int value) => Padding(
     ],
   ),
 );
+
+class ProjectDetailsCard extends StatelessWidget {
+  const ProjectDetailsCard({
+    super.key,
+    required this.project,
+    this.actions,
+    this.activity,
+    this.quotation,
+    this.onQuotationTap,
+    this.onTap,
+    this.selected = false,
+  });
+  final RecordRow project;
+  final Widget? actions;
+  final String? activity;
+  final RecordRow? quotation;
+  final VoidCallback? onQuotationTap, onTap;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = SteelPalette.of(context);
+    final theme = Theme.of(context);
+    final name = input(project, 'name');
+    final customer = [
+      input(project, 'customer'),
+      input(project, 'company'),
+    ].where((value) => value.isNotEmpty).join(' · ');
+    Widget info(IconData icon, String text, {bool emphasized = false}) => Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(icon, size: 16, color: palette.secondary),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              height: 1.35,
+              color: emphasized ? palette.ink : palette.secondary,
+              fontWeight: emphasized ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+        ),
+      ],
+    );
+    return Card(
+      key: ValueKey('project-${project['id']}'),
+      elevation: 0,
+      color: selected ? palette.selected : null,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, right: 8),
+                    child: Icon(
+                      Icons.folder_outlined,
+                      size: 20,
+                      color: palette.totalInk,
+                    ),
+                  ),
+                  Expanded(
+                    child: Tooltip(
+                      message: name,
+                      child: Text(
+                        name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          height: 1.3,
+                        ),
+                      ),
+                    ),
+                  ),
+                  ?actions,
+                ],
+              ),
+              if (customer.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                info(Icons.person_outline, customer, emphasized: true),
+              ],
+              if (input(project, 'address').isNotEmpty) ...[
+                const SizedBox(height: 7),
+                info(Icons.location_on_outlined, input(project, 'address')),
+              ],
+              if (input(project, 'phone').isNotEmpty ||
+                  input(project, 'email').isNotEmpty) ...[
+                const SizedBox(height: 7),
+                Wrap(
+                  spacing: 14,
+                  runSpacing: 7,
+                  children: [
+                    for (final (key, icon) in [
+                      ('phone', Icons.phone_outlined),
+                      ('email', Icons.email_outlined),
+                    ])
+                      if (input(project, key).isNotEmpty)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(icon, size: 16, color: palette.secondary),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                input(project, key),
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: 13,
+                                  color: palette.secondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                  ],
+                ),
+              ],
+              if (quotation case final quote?) ...[
+                const SizedBox(height: 6),
+                Semantics(
+                  button: true,
+                  label: 'Open latest quotation for $name',
+                  child: InkWell(
+                    key: ValueKey('project-quote-${project['id']}'),
+                    onTap: onQuotationTap,
+                    borderRadius: BorderRadius.circular(8),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final label = info(
+                              Icons.description_outlined,
+                              'Latest quote · #${quote['number']}',
+                            );
+                            final amount = Amount(
+                              quote['current'] as int,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: palette.totalInk,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            );
+                            if (constraints.maxWidth <
+                                MediaQuery.textScalerOf(context).scale(260)) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  label,
+                                  const SizedBox(height: 4),
+                                  amount,
+                                ],
+                              );
+                            }
+                            return Row(
+                              children: [
+                                Expanded(child: label),
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: amount,
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ] else ...[
+                const SizedBox(height: 8),
+                info(Icons.description_outlined, 'No quotation yet'),
+              ],
+              if (activity != null) ...[
+                const SizedBox(height: 4),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.access_time, size: 16, color: palette.secondary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Last activity: $activity',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: palette.secondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class RecordCard extends StatelessWidget {
   const RecordCard({
@@ -553,10 +819,101 @@ class CostSummary extends StatelessWidget {
     super.key,
     this.quotedAmount,
     this.sample = false,
+    this.compact = false,
+    this.showBreakdown = true,
   });
-  final bool sample;
+  final bool sample, compact, showBreakdown;
   final RecordRow cost;
   final int? quotedAmount;
+
+  @override
+  Widget build(BuildContext context) {
+    final amount = quotedAmount ?? cost['quoted'] as int;
+    final savedAmount = cost['quoted'] as int;
+    final prices = panelPrices(cost, amount);
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (compact)
+          Row(
+            children: [
+              Icon(
+                Icons.payments_outlined,
+                size: 20,
+                color: SteelPalette.of(context).totalInk,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Quotation total',
+                  style: theme.textTheme.titleMedium,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Amount(
+                    amount,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          )
+        else
+          TotalPanel('Quotation total', amount),
+        if (cost['joinsStock'] == true) ...[
+          const SizedBox(height: 10),
+          const RecordLabel(
+            'Confirm stock joins for lengths above 6 m with the workshop.',
+            tone: LabelTone.warning,
+          ),
+        ],
+        if (prices.length > 1) ...[
+          heading(context, 'Quotation prices by panel'),
+          for (final (index, price) in prices.indexed)
+            moneyRow(context, 'Panel ${index + 1}', price),
+        ],
+        heading(context, 'Cost summary'),
+        for (final item in [
+          ('materials', 'Materials'),
+          ('labor', 'Labor'),
+          ('expenses', 'Other expenses'),
+          ('markup', 'Material markup'),
+          (
+            'discount',
+            quotedAmount == null ? 'Discount' : 'Discount in saved estimate',
+          ),
+        ])
+          moneyRow(context, item.$2, cost[item.$1] as int),
+        if (amount != savedAmount) ...[
+          const Divider(height: 20),
+          moneyRow(context, 'Saved estimate amount', savedAmount),
+          moneyRow(
+            context,
+            'Discounts since the saved estimate',
+            savedAmount - amount,
+          ),
+          moneyRow(
+            context,
+            'Total discount applied',
+            (cost['total'] as int) - amount,
+          ),
+        ],
+        if (showBreakdown) MaterialBreakdown(cost, sample: sample),
+      ],
+    );
+  }
+}
+
+class MaterialBreakdown extends StatelessWidget {
+  const MaterialBreakdown(this.cost, {super.key, this.sample = false});
+  final RecordRow cost;
+  final bool sample;
 
   Map<String, List<RecordRow>> get materialGroups {
     final groups = <String, List<RecordRow>>{};
@@ -573,7 +930,87 @@ class CostSummary extends StatelessWidget {
     return groups;
   }
 
-  Widget stockPlan(RecordRow line) {
+  Widget materialLine(BuildContext context, RecordRow line) {
+    final palette = SteelPalette.of(context);
+    final theme = Theme.of(context);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: palette.inset,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final title = Text(
+                input(line, 'name'),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              );
+              final amount = Amount(
+                line['total'] as int,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              );
+              if (constraints.maxWidth <
+                  MediaQuery.textScalerOf(context).scale(260)) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [title, const SizedBox(height: 4), amount],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: title),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: amount,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '${quantity(line['qty'] as int)} ${line['unit']} × ${peso(line['price'] as int)}',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: palette.secondary,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          if (line['temporary'] == true ||
+              (line['extra'] == true && (line['panel'] as int? ?? 0) > 0)) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (line['temporary'] == true)
+                  RecordLabel(
+                    sample ? 'Sample price' : 'Unverified price',
+                    tone: LabelTone.warning,
+                  ),
+                if (line['extra'] == true && (line['panel'] as int? ?? 0) > 0)
+                  const RecordLabel('Extra material'),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget stockPlan(BuildContext context, RecordRow line) {
     final patterns = <String, int>{};
     final bars = line['bars'] as List;
     final stockSize = line['stockLength'] as int;
@@ -595,112 +1032,59 @@ class CostSummary extends StatelessWidget {
           '$description · ${quantity(stockSize - used)} m remaining';
       patterns.update(pattern, (count) => count + 1, ifAbsent: () => 1);
     }
-    return ExpansionTile(
-      tilePadding: EdgeInsets.zero,
-      childrenPadding: const EdgeInsets.only(bottom: 8),
-      expandedCrossAxisAlignment: CrossAxisAlignment.start,
-      title: Text('${quantity(stockSize)} m stock cut plan'),
-      subtitle: Text(
-        '${bars.length} stock pieces · ${quantity(required)} m required · ${quantity(stockSize * bars.length - required)} m remaining',
+    final palette = SteelPalette.of(context);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: palette.inset,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: palette.border),
       ),
-      children: [
-        for (final pattern in patterns.entries)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Text('${pattern.value} × ${pattern.key}'),
-          ),
-      ],
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        title: Text(
+          input(line, 'name'),
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        subtitle: Text(
+          '${quantity(stockSize)} m stock · ${bars.length} pieces\n${quantity(required)} m required · ${quantity(stockSize * bars.length - required)} m remaining',
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: palette.secondary),
+        ),
+        children: [
+          for (final pattern in patterns.entries)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 5),
+              child: Text('${pattern.value} × ${pattern.key}'),
+            ),
+        ],
+      ),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
-    final amount = quotedAmount ?? cost['quoted'] as int;
-    final savedAmount = cost['quoted'] as int;
-    final prices = panelPrices(cost, amount);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        TotalPanel('Quotation total', amount),
-        if (cost['joinsStock'] == true)
-          const RecordLabel(
-            'Confirm stock joins for lengths above 6 m with the workshop.',
-            tone: LabelTone.warning,
-          ),
-        if (prices.length > 1) ...[
-          heading(context, 'Quotation prices by panel'),
-          for (final (index, price) in prices.indexed)
-            moneyRow(context, 'Panel ${index + 1}', price),
-        ],
-        heading(context, 'Cost summary'),
-        for (final item in [
-          ('materials', 'Materials'),
-          ('labor', 'Labor'),
-          ('expenses', 'Other expenses'),
-          ('markup', 'Material markup'),
-          (
-            'discount',
-            quotedAmount == null ? 'Discount' : 'Discount in saved estimate',
-          ),
-        ])
-          moneyRow(context, item.$2, cost[item.$1] as int),
-        if (amount != savedAmount) ...[
-          moneyRow(context, 'Saved estimate amount', savedAmount),
-          moneyRow(
-            context,
-            'Discounts since the saved estimate',
-            savedAmount - amount,
-          ),
-          moneyRow(
-            context,
-            'Total discount applied',
-            (cost['total'] as int) - amount,
-          ),
-        ],
-        heading(context, 'Material breakdown'),
-        for (final section in materialGroups.entries)
-          ExpansionTile(
-            key: PageStorageKey(section.key),
-            tilePadding: EdgeInsets.zero,
-            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-            title: Text(section.key),
-            subtitle: Text('${section.value.length} items'),
-            children: [
-              for (final line in section.value) ...[
-                Text(input(line, 'name')),
-                const SizedBox(height: 4),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      '${quantity(line['qty'] as int)} ${line['unit']} × ${peso(line['price'] as int)}',
-                      style: TextStyle(
-                        color: SteelPalette.of(context).secondary,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                    if (line['temporary'] == true)
-                      RecordLabel(
-                        sample ? 'Sample price' : 'Unverified price',
-                        tone: LabelTone.warning,
-                      ),
-                    if (line['extra'] == true &&
-                        (line['panel'] as int? ?? 0) > 0)
-                      const RecordLabel('Extra material'),
-                  ],
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Amount(line['total'] as int),
-                ),
-                if (line['bars'] != null) stockPlan(line),
-                const Divider(),
-              ],
-            ],
-          ),
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      heading(context, 'Material breakdown'),
+      for (final section in materialGroups.entries)
+        ExpansionTile(
+          key: PageStorageKey(section.key),
+          tilePadding: EdgeInsets.zero,
+          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+          title: Text(section.key),
+          subtitle: Text('${section.value.length} items'),
+          children: [
+            for (final line in section.value) materialLine(context, line),
+          ],
+        ),
+      if (rows(cost['lines']).any((line) => line['bars'] != null)) ...[
+        heading(context, 'Stock cut plans'),
+        for (final line in rows(cost['lines']))
+          if (line['bars'] != null) stockPlan(context, line),
       ],
-    );
-  }
+    ],
+  );
 }

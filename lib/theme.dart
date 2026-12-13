@@ -8,14 +8,16 @@ class SteelPalette {
 
   final bool dark;
 
-  Color get navy => Color(dark ? 0xff10151c : 0xff172230);
-  Color get canvas => Color(dark ? 0xff13191f : 0xffedf1f5);
-  Color get panel => Color(dark ? 0xff1d2530 : 0xffffffff);
+  Color get navy => Color(dark ? 0xff121b29 : 0xff172230);
+  Color get canvas => Color(dark ? 0xff0e1520 : 0xffedf1f5);
+  Color get panel => Color(dark ? 0xff1b2534 : 0xffffffff);
   Color get inset => Color(dark ? 0xff242e3a : 0xfff3f6fa);
   Color get ink => Color(dark ? 0xffe8edf4 : 0xff1c2d42);
   Color get secondary => Color(dark ? 0xffc0cddd : 0xff40536b);
   Color get border => Color(dark ? 0xff3e4b5c : 0xffc8d3e0);
   Color get controlBorder => Color(dark ? 0xff8497ae : 0xff687e96);
+  Color get disabledFill => Color(dark ? 0xff2a323d : 0xffe0e5eb);
+  Color get disabledInk => Color(dark ? 0xff8693a3 : 0xff738091);
   Color get selected => Color(dark ? 0xff40301e : 0xfff9ebd9);
   Color get amberInk => Color(dark ? 0xffffd094 : 0xff75410b);
   Color get focus => Color(dark ? 0xffffb454 : 0xff8c4a0a);
@@ -133,7 +135,7 @@ ThemeData steelTheme(Brightness brightness) {
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       height: 68,
-      indicatorColor: palette.selected,
+      indicatorColor: Colors.transparent,
       indicatorShape: const StadiumBorder(),
       iconTheme: WidgetStateProperty.resolveWith(
         (states) => IconThemeData(
@@ -201,7 +203,14 @@ ThemeData steelTheme(Brightness brightness) {
             shape: buttonShape,
             elevation: 2,
             shadowColor: palette.shadow,
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
+            disabledBackgroundColor: palette.disabledFill,
+            disabledForegroundColor: palette.disabledInk,
           ).copyWith(
+            elevation: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.disabled) ? 0 : 2,
+            ),
             side: WidgetStateProperty.resolveWith(
               (states) => states.contains(WidgetState.focused)
                   ? const BorderSide(color: Colors.white, width: 2)
@@ -212,27 +221,36 @@ ThemeData steelTheme(Brightness brightness) {
     outlinedButtonTheme: OutlinedButtonThemeData(
       style:
           OutlinedButton.styleFrom(
-            foregroundColor: palette.ink,
+            foregroundColor: palette.amberInk,
+            backgroundColor: palette.selected,
+            disabledForegroundColor: palette.disabledInk,
+            disabledBackgroundColor: palette.disabledFill,
             minimumSize: const Size(48, 48),
             shape: buttonShape,
           ).copyWith(
             overlayColor: buttonOverlay,
             side: WidgetStateProperty.resolveWith(
-              (states) => states.contains(WidgetState.focused)
+              (states) => states.contains(WidgetState.disabled)
+                  ? BorderSide(color: palette.border)
+                  : states.contains(WidgetState.focused)
                   ? BorderSide(color: palette.focus, width: 2)
-                  : BorderSide(color: palette.controlBorder),
+                  : BorderSide(color: palette.focus),
             ),
           ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         foregroundColor: palette.totalInk,
+        disabledForegroundColor: palette.disabledInk,
         minimumSize: const Size(48, 48),
         shape: buttonShape,
       ).copyWith(overlayColor: buttonOverlay),
     ),
     iconButtonTheme: IconButtonThemeData(
-      style: IconButton.styleFrom(minimumSize: const Size(48, 48)),
+      style: IconButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        disabledForegroundColor: palette.disabledInk,
+      ),
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: palette.panel,
