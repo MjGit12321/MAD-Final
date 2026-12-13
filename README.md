@@ -20,35 +20,43 @@ To make the smaller test-signed APK for an ARM64 Android phone, run `flutter bui
 
 1. Open **Settings → Open sample workspace**. **Projects** includes **Harbor Crumb Storefront** and **Workshop service bay**.
 2. Open the bakery quote. R0 is ₱9,544.50, R1 is ₱9,244.50 after the discount, and R2 is ₱9,344.50 after the after-hours labor revision. These are fictional test prices.
-3. Tap **+** for a new quotation. Choose the project and enter up to five panel sizes in **Door setup**. In **Costs**, assign extras to a panel or the whole quotation. Tap **Save draft** to finish later, or open **Review** to see the cost breakdown, stock cut plans, and prices by panel before saving.
-4. In the saved quote, record customer feedback, apply a discount, or revise the estimate. A successful price revision sets the quote to **Revised**.
+3. Tap **+** for a new quotation. Choose the project and enter up to five panel sizes in **Door setup**. For multiple panels, enter the measured opening width and height and compare them to the sum of panel widths and tallest panel height. In **Costs**, assign extras to a panel or the whole quotation. Tap **Save draft** to finish later, or open **Review** to see the cost breakdown, stock cut plans, and prices by panel before saving.
+4. In the saved quote, record customer feedback, apply a discount, or revise the estimate. A price revision sets status and remarks to **Revised**. Use **Quotation actions** to record later customer feedback.
 5. In **Preview PDF**, open the native **Print / Save PDF** sheet or use **Share PDF**. Android's print sheet can save to PDF. On iOS, use **Share PDF → Save to Files** where available. Earlier revisions have their own PDF actions.
 
 ## Data and rules
 
-Customer name and a valid phone number (7–15 digits) are required; email is optional. New quotations default to 10% material-only markup, which remains editable. Existing draft markup is retained. New quotations start at **Awaiting feedback**; successful estimate or discount revisions become **Revised**. Existing saved statuses are retained.
+New quotations default to 10% material-only markup, which remains editable. Existing drafts retain their saved markup.
 
-The phone stores work records in `joss-steel.sqlite` and sample records in `joss-steel-sample.sqlite` inside the platform's app database directory. Work records start with the workshop-confirmed rates documented by the DAD project where available. Other rates remain fictional and are marked **Sample price**. The sample workspace retains its fictional benchmark rates. Update rates in **Materials** as needed. Each workspace keeps its own records and price edits.
+The phone stores work records in `joss-steel.sqlite` and sample records in `joss-steel-sample.sqlite` inside the platform's app database directory. Work records seed 17 workshop-confirmed rates documented by DAD, including the four slat specifications. Enter approved unit prices for remaining materials in **Materials** before issuing a work quotation. Existing fictional rates in Work records are marked **Unverified price** and block issuance until replaced. The sample workspace keeps its separate fictional catalog and historical fixtures.
 
 `lib/costing.dart` uses the desktop spring matrix and lets the user override its selection. It deducts 30 mm per curtain slat and uses the full panel width for cover slats. Shared center quantities are combined by catalog item. Material-only markup and price snapshots use integer centavos.
 
-The stock planner uses the panel width for one barrel-pipe length and two square-bar lengths unless an explicit cut length is entered. It pools stock by material, splits longer default lengths for estimating, and assumes zero cutting loss. It packs up to 16 residual cuts exactly and uses best fit for larger batches. For custom stock, enter its full stock length and price per piece in **Materials**, then enter cut sizes in **Costs**. Review shows required length, purchased pieces, and remainders. Panel amounts divide the final quotation in proportion to saved material costs and pooled shares, with centavo remainders distributed deterministically.
+The stock planner uses the panel width for one barrel-pipe cut and two square-bar cuts. Required cut-count overrides still pool by material. Assign each custom stock cut to a panel and use a 6 m material priced per piece (pc). Whole stock added in Costs is a separate purchase and can be assigned to a panel or shared across the quotation. For older drafts, clear saved standard cut lengths, assign shared cuts to an existing panel, and replace unsupported stock sizes or units before reviewing. A previous reserved quantity can still contribute additional whole pieces. Saved estimates keep their original cutting plans and prices.
 
-`lib/store.dart` upgrades databases to version 5. Version 5 replaces sample or missing work prices with the available workshop-confirmed rates while preserving manually edited prices and saved estimates. Sample workspace prices remain unchanged. The earlier version 4 upgrade fills missing built-in work prices by material code and preserves existing prices. Earlier schema upgrades add stock lengths, rule identifiers, and customer/project display snapshots while preserving estimate amounts. New estimates and estimate revisions capture display details at save time. Discount revisions use the retained estimate snapshot. Edit a project's name, company, and address from its **Project actions** menu.
+The planner splits panel-width cuts longer than 6 m for estimating and assumes zero cutting loss. Confirm stock joins and cutting allowances with the workshop. It packs up to 16 residual cuts exactly and uses best fit for larger batches. Review shows required length, purchased pieces, and remainders. Common material costs use frozen direct-panel cost weights, with opening area as the fallback. Pooled stock is assigned by each panel's required cut length. The final quotation uses those material shares and reconciles rounding to the centavo. Legacy LOCK lines remain readable and are excluded from the new-extra picker.
 
-New estimates use the report's 30 mm curtain deduction by default. In a single-panel Harbor Crumb sample, turn on **Use the Harbor Crumb benchmark** to reproduce the earlier one-lock, full-width test. The separate two-lock sample fixture with the deduction totals ₱9,592.15. The mobile costing rules retain the `roll-up-v13-report` identifier; sample totals use the fictional sample catalog rather than current work prices.
+SQLite schema version 6 handles both earlier version 5 database layouts, preserves saved estimates, replaces missing or unverified rates for the 17 confirmed codes, and retains converted drafts with their saved versions under **Converted draft history**. Older document snapshots created during the version 3 upgrade reflect the contact and project information available at that upgrade. Historic values predating that snapshot cannot be recovered. New estimates and estimate revisions snapshot display details at save time. Discount revisions retain the saved estimate.
+
+If a Work quotation contains unverified prices, enter the approved rates in **Materials**, then use **Revise estimate** to review and save a new revision before applying a discount. The historical PDF preview labels the unverified snapshot outside the document.
+
+Use **Project actions** to edit project details. Customer create and edit require a valid phone number. Existing customer records with a missing phone remain readable until edited.
+
+The one-lock Harbor Crumb benchmark remains an optional full-width calculation in the sample workspace. The separate synthetic two-lock fixture uses the 30 mm deduction and totals ₱9,592.15. New standard estimates are tagged `roll-up-mobile-2026-12-12`. Historical rule identifiers are preserved.
 
 ## Verify
 
 ```powershell
+flutter pub get
 flutter analyze
 flutter test
+flutter build apk --debug
 ```
 
-The tests use disposable SQLite databases and cover migration, project edits, historical PDF details, discounts, the one-lock and two-lock bakery fixtures, stock packing, and an injected revision-write failure.
+The tests use disposable SQLite databases and cover migration, legacy stock rejection, project edits, historical PDF details, discounts, the one-lock and two-lock bakery fixtures, stock packing, and an injected revision-write failure. Responsive widget tests cover 320, 390 and 430 dp at 1.0× and 1.5× text in both themes.
 
-On December 11, 2026, `flutter analyze --no-pub` reported no issues, all 26 tests passed, and the ARM64 Android test APK built successfully.
+The unequal-panel tests use identical synthetic catalog prices in Flutter and desktop commit `2c6ce6c`. The baseline reconciles to ₱15,380.50. The stock override and custom cut case reconciles to ₱16,231.30. Both compare BOM quantities, line totals, and each panel's original and discounted amount. The published ₱13,483.00 desktop acceptance case still requires its exact archived catalog prices.
 
-On December 12, 2026, after alignment with DAD's default markup, required phone, revision status, and documented workshop rates, code analysis reported no issues and all 28 automated tests passed. The updated app was not launched or manually verified in this pass.
+Earlier Android smoke checks used an isolated build on an Infinix X670 running Android 13 and covered project editing, quotation retrieval, and opening the native print and share sheets. These checks preceded the consolidated review changes.
 
-An isolated build on an Infinix X670 running Android 13 opened the sample workspace, saved a project rename, and reopened the linked quotation and PDF afterward. Android's Save as PDF screen and share chooser both opened from the sample document.
+On December 13, 2026, the merged GitHub and DAD-alignment changes passed all 44 automated tests and code analysis reported no issues. Tests include upgrades from both version 5 database layouts. The app was not launched during this merge verification.

@@ -62,7 +62,13 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                     ],
                   ),
                 ),
-                card(CostSummary(cost, quotedAmount: amount)),
+                card(
+                  CostSummary(
+                    cost,
+                    quotedAmount: amount,
+                    sample: widget.sample,
+                  ),
+                ),
               ],
             ),
           ),
@@ -110,7 +116,8 @@ class _QuoteDetailsState extends State<QuoteDetails> {
   }
 
   Future<void> feedback(RecordRow quote) async {
-    var selection = input(quote, 'status');
+    final current = input(quote, 'status');
+    var selection = current == revisedStatus ? statuses.first : current;
     final saved = await entryDialog<bool>(
       context,
       'Record customer feedback',
@@ -121,7 +128,8 @@ class _QuoteDetailsState extends State<QuoteDetails> {
       },
       header: StatefulBuilder(
         builder: (_, change) => select('Status', selection, {
-          for (final status in statuses) status: status,
+          for (final status in statuses)
+            if (status != revisedStatus) status: status,
         }, (value) => change(() => selection = value)),
       ),
     );
@@ -158,9 +166,11 @@ class _QuoteDetailsState extends State<QuoteDetails> {
   ) async {
     try {
       final estimate = await store.estimate(estimateId);
+      final cost = decode(estimate['cost']);
+      final legacyPrices = store.unverifiedWorkPrices(cost).isNotEmpty;
       final bytes = await createPdf(
         quotationDocument(quote, estimate),
-        decode(estimate['cost']),
+        cost,
         revision,
         amount,
         date,
@@ -172,17 +182,31 @@ class _QuoteDetailsState extends State<QuoteDetails> {
         MaterialPageRoute(
           builder: (context) => Scaffold(
             appBar: steelAppBar(context, 'Quotation PDF · R$revision'),
-            body: PdfPreview(
-              build: (_) => bytes,
-              pdfFileName: file,
-              canChangeOrientation: false,
-              canChangePageFormat: false,
-              canDebug: false,
-              onError: (_, _) => const Center(
-                child: Text('The PDF preview could not be displayed.'),
-              ),
-              allowPrinting: false,
-              allowSharing: false,
+            body: Column(
+              children: [
+                if (legacyPrices)
+                  const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: RecordLabel(
+                      'Historical PDF · Unverified prices',
+                      tone: LabelTone.warning,
+                    ),
+                  ),
+                Expanded(
+                  child: PdfPreview(
+                    build: (_) => bytes,
+                    pdfFileName: file,
+                    canChangeOrientation: false,
+                    canChangePageFormat: false,
+                    canDebug: false,
+                    onError: (_, _) => const Center(
+                      child: Text('The PDF preview could not be displayed.'),
+                    ),
+                    allowPrinting: false,
+                    allowSharing: false,
+                  ),
+                ),
+              ],
             ),
             bottomNavigationBar: SafeArea(
               child: Padding(
@@ -319,6 +343,7 @@ class _QuoteDetailsState extends State<QuoteDetails> {
         final originalDate = input(quote, 'original_date');
         final current = quote['current'] as int;
         final savedCost = decode(quote['cost']);
+        final legacyPrices = store.unverifiedWorkPrices(savedCost).isNotEmpty;
         final savedAmount = savedCost['quoted'] as int;
         final palette = SteelPalette.of(context);
         return ListView(
@@ -391,6 +416,24 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                 ],
               ),
             ),
+            if (legacyPrices)
+              card(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const RecordLabel(
+                      'Unverified saved prices',
+                      tone: LabelTone.warning,
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(legacyPriceRecovery),
+                    TextButton(
+                      onPressed: () => revise(quote),
+                      child: const Text('Revise estimate'),
+                    ),
+                  ],
+                ),
+              ),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -408,30 +451,34 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                         : input(history.first, 'created'),
                   ),
                 ),
-                OutlinedButton(
-                  onPressed: () => feedback(quote),
-                  child: const Text('Customer feedback'),
-                ),
-                OutlinedButton(
-                  onPressed: () => discount(quote),
-                  child: const Text('Apply discount'),
-                ),
-                OutlinedButton(
-                  onPressed: () => revise(quote),
-                  child: const Text('Revise estimate'),
+                PopupMenuButton<String>(
+                  tooltip: 'Quotation actions',
+                  onSelected: (action) => switch (action) {
+                    'discount' => discount(quote),
+                    'revise' => revise(quote),
+                    _ => feedback(quote),
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(
+                      value: 'feedback',
+                      child: Text('Customer feedback'),
+                    ),
+                    PopupMenuItem(
+                      value: 'discount',
+                      enabled: !legacyPrices,
+                      child: const Text('Apply discount'),
+                    ),
+                    if (!legacyPrices)
+                      const PopupMenuItem(
+                        value: 'revise',
+                        child: Text('Revise estimate'),
+                      ),
+                  ],
                 ),
               ],
             ),
             heading(context, 'Revision history'),
-            revisionCard(
-              quote,
-              title: 'R0 · Original quotation',
-              estimate: quote['original_estimate_id'] as int,
-              revision: 0,
-              amount: quote['original'] as int,
-              date: originalDate,
-            ),
-            for (final revision in history.reversed)
+            for (final revision in history)
               revisionCard(
                 quote,
                 title: 'R${revision['number']} · ${revision['kind']}',
@@ -442,11 +489,25 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                 previous: revision['previous'] as int,
                 reason: input(revision, 'reason'),
               ),
+            revisionCard(
+              quote,
+              title: 'R0 · Original quotation',
+              estimate: quote['original_estimate_id'] as int,
+              revision: 0,
+              amount: quote['original'] as int,
+              date: originalDate,
+            ),
             card(
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
                 title: const Text('Saved estimate'),
-                children: [CostSummary(savedCost, quotedAmount: current)],
+                children: [
+                  CostSummary(
+                    savedCost,
+                    quotedAmount: current,
+                    sample: widget.sample,
+                  ),
+                ],
               ),
             ),
           ],
@@ -579,20 +640,11 @@ Future<Uint8List> createPdf(
           crossAxisAlignment: pdf.CrossAxisAlignment.start,
           children: [
             pdf.Expanded(
+              flex: 3,
               child: pdf.Column(
                 crossAxisAlignment: pdf.CrossAxisAlignment.start,
                 children: [
                   info('Customer', input(quote, 'customer')),
-                  info('Phone', input(quote, 'phone')),
-                  if (input(quote, 'email').isNotEmpty)
-                    info('Email', input(quote, 'email')),
-                ],
-              ),
-            ),
-            pdf.Expanded(
-              child: pdf.Column(
-                crossAxisAlignment: pdf.CrossAxisAlignment.start,
-                children: [
                   info('Project', input(quote, 'project_name')),
                   if (input(quote, 'company').isNotEmpty)
                     info('Company', input(quote, 'company')),
@@ -602,9 +654,13 @@ Future<Uint8List> createPdf(
               ),
             ),
             pdf.Expanded(
+              flex: 2,
               child: pdf.Column(
                 crossAxisAlignment: pdf.CrossAxisAlignment.start,
                 children: [
+                  info('Phone', input(quote, 'phone')),
+                  if (input(quote, 'email').isNotEmpty)
+                    info('Email', input(quote, 'email')),
                   info('Control number', control),
                   if (dated != null) ...[
                     info('Issued', formatDate.format(dated)),
@@ -664,20 +720,31 @@ Future<Uint8List> createPdf(
             ),
           ],
         ),
-        pdf.SizedBox(height: 20),
-        pdf.Text('Terms and conditions', style: strong),
-        pdf.SizedBox(height: 6),
-        pdf.Text('50% down payment and 50% upon delivery.'),
-        pdf.SizedBox(height: 4),
-        pdf.Text(
-          'Prices are subject to change. This quotation is subject to office confirmation and approval.',
-        ),
-        pdf.SizedBox(height: 32),
-        pdf.Row(
-          children: [
-            pdf.Expanded(child: pdf.Text('Prepared by  __________________')),
-            pdf.Expanded(child: pdf.Text('Checked by  __________________')),
-          ],
+        pdf.Container(
+          child: pdf.Column(
+            crossAxisAlignment: pdf.CrossAxisAlignment.start,
+            children: [
+              pdf.SizedBox(height: 20),
+              pdf.Text('Terms and conditions', style: strong),
+              pdf.SizedBox(height: 6),
+              pdf.Text('50% down payment and 50% upon delivery.'),
+              pdf.SizedBox(height: 4),
+              pdf.Text(
+                'Prices are subject to change. This quotation is subject to office confirmation and approval.',
+              ),
+              pdf.SizedBox(height: 32),
+              pdf.Row(
+                children: [
+                  pdf.Expanded(
+                    child: pdf.Text('Prepared by  __________________'),
+                  ),
+                  pdf.Expanded(
+                    child: pdf.Text('Checked by  __________________'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
     ),
