@@ -647,8 +647,6 @@ void main() {
         expect(find.text(longName).hitTestable(), findsOneWidget);
         await tester.tap(find.text(longName));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('Search quotations'));
-        await tester.pumpAndSettle();
         final searchField = find.widgetWithText(TextField, 'Search quotations');
         final projectFilter = find.byTooltip('Filter by project');
         expect(

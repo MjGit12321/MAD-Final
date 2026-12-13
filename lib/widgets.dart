@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart';
 
 import 'costing.dart';
+import 'store.dart';
 import 'theme.dart';
 
 void notify(BuildContext context, String message) =>
@@ -37,6 +39,95 @@ Widget heading(BuildContext context, String text) => Padding(
 Widget card(Widget child) => Card(
   child: Padding(padding: const EdgeInsets.all(16), child: child),
 );
+
+/// Measures the first five entries at their natural height and uses that height
+/// for the scrollable list. The measuring copy is never painted or interactive.
+class ContentSizedRecordList extends MultiChildRenderObjectWidget {
+  ContentSizedRecordList({
+    super.key,
+    required int itemCount,
+    required IndexedWidgetBuilder itemBuilder,
+    required Key listKey,
+  }) : super(
+         children: [
+           ExcludeFocus(
+             child: IgnorePointer(
+               child: TickerMode(
+                 enabled: false,
+                 child: Padding(
+                   padding: const EdgeInsets.all(8),
+                   child: Column(
+                     mainAxisSize: MainAxisSize.min,
+                     crossAxisAlignment: CrossAxisAlignment.stretch,
+                     children: [
+                       for (
+                         var index = 0;
+                         index < itemCount && index < 5;
+                         index++
+                       )
+                         Builder(
+                           builder: (context) => itemBuilder(context, index),
+                         ),
+                     ],
+                   ),
+                 ),
+               ),
+             ),
+           ),
+           ListView.builder(
+             key: listKey,
+             primary: false,
+             padding: const EdgeInsets.all(8),
+             physics: itemCount <= 5
+                 ? const NeverScrollableScrollPhysics()
+                 : null,
+             itemCount: itemCount,
+             itemBuilder: itemBuilder,
+           ),
+         ],
+       );
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _ContentSizedRecordList();
+}
+
+class _RecordListParentData extends ContainerBoxParentData<RenderBox> {}
+
+class _ContentSizedRecordList extends RenderBox
+    with ContainerRenderObjectMixin<RenderBox, _RecordListParentData> {
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _RecordListParentData) {
+      child.parentData = _RecordListParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final measuringChild = firstChild!;
+    measuringChild.layout(
+      BoxConstraints.tightFor(width: constraints.maxWidth),
+      parentUsesSize: true,
+    );
+    size = constraints.constrain(
+      Size(constraints.maxWidth, measuringChild.size.height),
+    );
+    lastChild!.layout(BoxConstraints.tight(size));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      context.paintChild(lastChild!, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      lastChild!.hitTest(result, position: position);
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) =>
+      visitor(lastChild!);
+}
 
 class CollapsibleSearch extends StatefulWidget {
   const CollapsibleSearch({
@@ -206,10 +297,11 @@ class RecordLabel extends StatelessWidget {
     this.icon,
   });
 
-  const RecordLabel.status(String status, {Key? key})
+  const RecordLabel.status(String status, {Key? key, IconData? icon})
     : this(
         status,
         key: key,
+        icon: icon,
         tone: status == 'Approved'
             ? LabelTone.success
             : status == 'For revision' || status == 'Awaiting feedback'
@@ -262,15 +354,84 @@ class RecordLabel extends StatelessWidget {
   }
 }
 
+class QuotationStatusButton extends StatefulWidget {
+  const QuotationStatusButton({
+    super.key,
+    required this.store,
+    required this.quote,
+    required this.onChanged,
+  });
+
+  final SteelStore store;
+  final RecordRow quote;
+  final Future<void> Function() onChanged;
+
+  @override
+  State<QuotationStatusButton> createState() => _QuotationStatusButtonState();
+}
+
+class _QuotationStatusButtonState extends State<QuotationStatusButton> {
+  bool saving = false;
+
+  Future<void> changeStatus(String status) async {
+    if (saving || status == input(widget.quote, 'status')) return;
+    setState(() => saving = true);
+    try {
+      await widget.store.feedback(
+        widget.quote,
+        status,
+        input(widget.quote, 'remarks'),
+      );
+      await widget.onChanged();
+      if (mounted) notify(context, 'Status changed to $status.');
+    } catch (failure) {
+      if (mounted) notify(context, failureMessage(failure));
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = input(widget.quote, 'status');
+    return PopupMenuButton<String>(
+      tooltip: saving ? 'Saving status' : 'Change quotation status',
+      enabled: !saving,
+      onSelected: changeStatus,
+      itemBuilder: (_) => [
+        for (final option in statuses)
+          if (option != revisedStatus)
+            CheckedPopupMenuItem(
+              value: option,
+              checked: option == status,
+              child: Text(option),
+            ),
+      ],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Center(
+          widthFactor: 1,
+          child: RecordLabel.status(
+            status,
+            icon: saving ? Icons.hourglass_top : Icons.expand_more,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class QuotationStatusRow extends StatelessWidget {
   const QuotationStatusRow({
     super.key,
     required this.revision,
     required this.status,
     required this.amount,
+    this.statusControl,
   });
   final int revision, amount;
   final String status;
+  final Widget? statusControl;
 
   @override
   Widget build(BuildContext context) {
@@ -278,7 +439,7 @@ class QuotationStatusRow extends StatelessWidget {
     final badgeStyle = DefaultTextStyle.of(context).style
         .copyWith(fontSize: 12, fontWeight: FontWeight.w700);
     final priceStyle = theme.textTheme.titleMedium!.copyWith(
-      fontSize: 18,
+      fontSize: 16,
       fontWeight: FontWeight.w800,
       color: SteelPalette.of(context).ink,
       fontFeatures: const [FontFeature.tabularFigures()],
@@ -299,14 +460,19 @@ class QuotationStatusRow extends StatelessWidget {
         final badges = Wrap(
           spacing: 6,
           runSpacing: 6,
-          children: [RecordLabel('R$revision'), RecordLabel.status(status)],
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            RecordLabel('R$revision'),
+            statusControl ?? RecordLabel.status(status),
+          ],
         );
         final price = Amount(amount, style: priceStyle);
         final required =
             textWidth('R$revision', badgeStyle) +
             textWidth(status, badgeStyle) +
             textWidth(peso(amount), priceStyle) +
-            58;
+            58 +
+            (statusControl == null ? 0 : 19);
         if (constraints.maxWidth >= required) {
           return Row(children: [badges, const Spacer(), price]);
         }
@@ -654,6 +820,8 @@ class RecordCard extends StatelessWidget {
     this.trailing,
     this.selected = false,
     this.onTap,
+    this.maxTitleLines,
+    this.maxSubtitleLines,
   });
 
   final IconData icon;
@@ -662,6 +830,7 @@ class RecordCard extends StatelessWidget {
   final Widget? details, trailing;
   final bool selected;
   final VoidCallback? onTap;
+  final int? maxTitleLines, maxSubtitleLines;
 
   @override
   Widget build(BuildContext context) {
@@ -702,10 +871,24 @@ class RecordCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: theme.textTheme.titleMedium),
+                    Text(
+                      title,
+                      style: theme.textTheme.titleMedium,
+                      maxLines: maxTitleLines,
+                      overflow: maxTitleLines == null
+                          ? null
+                          : TextOverflow.ellipsis,
+                    ),
                     if (subtitle case final text? when text.isNotEmpty) ...[
                       const SizedBox(height: 4),
-                      Text(text, style: TextStyle(color: palette.secondary)),
+                      Text(
+                        text,
+                        style: TextStyle(color: palette.secondary),
+                        maxLines: maxSubtitleLines,
+                        overflow: maxSubtitleLines == null
+                            ? null
+                            : TextOverflow.ellipsis,
+                      ),
                     ],
                     if (details != null) ...[
                       const SizedBox(height: 8),
@@ -929,8 +1112,9 @@ class CostSummary extends StatelessWidget {
     this.sample = false,
     this.compact = false,
     this.showBreakdown = true,
+    this.showTotal = true,
   });
-  final bool sample, compact, showBreakdown;
+  final bool sample, compact, showBreakdown, showTotal;
   final RecordRow cost;
   final int? quotedAmount;
 
@@ -943,7 +1127,7 @@ class CostSummary extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (compact)
+        if (showTotal && compact)
           Row(
             children: [
               Icon(
@@ -972,7 +1156,7 @@ class CostSummary extends StatelessWidget {
               ),
             ],
           )
-        else
+        else if (showTotal)
           TotalPanel('Quotation total', amount),
         if (cost['joinsStock'] == true) ...[
           const SizedBox(height: 10),
@@ -1019,9 +1203,15 @@ class CostSummary extends StatelessWidget {
 }
 
 class MaterialBreakdown extends StatelessWidget {
-  const MaterialBreakdown(this.cost, {super.key, this.sample = false});
+  const MaterialBreakdown(
+    this.cost, {
+    super.key,
+    this.sample = false,
+    this.showStockPlans = true,
+  });
   final RecordRow cost;
   final bool sample;
+  final bool showStockPlans;
 
   Map<String, List<RecordRow>> get materialGroups {
     final groups = <String, List<RecordRow>>{};
@@ -1188,7 +1378,8 @@ class MaterialBreakdown extends StatelessWidget {
             for (final line in section.value) materialLine(context, line),
           ],
         ),
-      if (rows(cost['lines']).any((line) => line['bars'] != null)) ...[
+      if (showStockPlans &&
+          rows(cost['lines']).any((line) => line['bars'] != null)) ...[
         heading(context, 'Stock cut plans'),
         for (final line in rows(cost['lines']))
           if (line['bars'] != null) stockPlan(context, line),

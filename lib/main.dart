@@ -138,7 +138,7 @@ class _WorkspaceState extends State<Workspace> {
   final expandedRecordSections = <String>{};
   String dashboardFilter = 'All';
   String? materialCategory;
-  String projectRecordFilter = 'All';
+  int? customerFilter;
   SteelStore get store => widget.store;
 
   @override
@@ -167,6 +167,9 @@ class _WorkspaceState extends State<Workspace> {
     setState(() {
       projects = data[0];
       customers = data[1];
+      if (!customers.any((row) => row['id'] == customerFilter)) {
+        customerFilter = null;
+      }
       materials = data[2];
       quotes = data[3];
       drafts = data[4];
@@ -322,7 +325,7 @@ class _WorkspaceState extends State<Workspace> {
       if (row == null) {
         FocusScope.of(context).unfocus();
         setState(() {
-          projectRecordFilter = 'All';
+          customerFilter = null;
           search = '';
           searchController.clear();
         });
@@ -495,76 +498,104 @@ class _WorkspaceState extends State<Workspace> {
   }
 
   Widget searchField() {
-    final field = CollapsibleSearch(
-      key: ValueKey('search-toggle-$tab'),
-      fieldKey: ValueKey('search-$tab'),
-      label: 'Search ${tab == 0 ? 'records' : pages[tab].toLowerCase()}',
-      trailing: tab == 2 ? projectSearchFilter() : null,
+    final palette = SteelPalette.of(context);
+    final field = TextField(
+      key: ValueKey('search-$tab'),
       controller: searchController,
+      textInputAction: TextInputAction.search,
+      style: const TextStyle(fontSize: 14),
       onChanged: (value) => setState(() {
         search = value;
         expandedRecordSections.clear();
       }),
       decoration: InputDecoration(
-        labelText: tab == 0 || tab == 3
+        hintText: switch (tab) {
+          0 => 'Search records, quotes, projects…',
+          1 => 'Search projects',
+          2 => 'Search quotations',
+          _ => 'Search materials, codes, specs…',
+        },
+        isDense: true,
+        constraints: const BoxConstraints(minHeight: 48),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 12,
+        ),
+        prefixIcon: const Icon(Icons.search, size: 20),
+        prefixIconConstraints: const BoxConstraints(minWidth: 44),
+        suffixIcon: search.isEmpty
             ? null
-            : 'Search ${pages[tab].toLowerCase()}',
-        prefixIcon: const Icon(Icons.search),
-        hintText: tab == 0
-            ? 'Search records, quotes, projects…'
-            : tab == 3
-            ? 'Search materials, codes, specs…'
-            : null,
-        border: tab == 0 || tab == 3
-            ? OutlineInputBorder(borderRadius: BorderRadius.circular(30))
-            : null,
-        enabledBorder: tab == 0 || tab == 3
-            ? OutlineInputBorder(
-                borderRadius: BorderRadius.circular(30),
-                borderSide: BorderSide(color: SteelPalette.of(context).border),
-              )
-            : null,
-        focusedBorder: tab == 0 || tab == 3
-            ? OutlineInputBorder(
-                borderRadius: BorderRadius.circular(30),
-                borderSide: BorderSide(
-                  color: SteelPalette.of(context).focus,
-                  width: 2,
-                ),
-              )
-            : null,
+            : IconButton(
+                tooltip: 'Clear search',
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => setState(() {
+                  searchController.clear();
+                  search = '';
+                  expandedRecordSections.clear();
+                }),
+              ),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: palette.border),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: palette.focus, width: 2),
+        ),
       ),
     );
-    return Padding(padding: const EdgeInsets.only(bottom: 8), child: field);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: field),
+            if (tab == 1 || tab == 2) ...[
+              const SizedBox(width: 8),
+              projectSearchFilter(),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   Widget projectSearchFilter() => PopupMenuButton<int>(
-    tooltip: 'Filter by project',
-    enabled: projects.isNotEmpty,
+    tooltip: tab == 1 ? 'Filter by customer' : 'Filter by project',
+    enabled: tab == 1 ? customers.isNotEmpty : projects.isNotEmpty,
     icon: const Icon(Icons.filter_list),
     style: IconButton.styleFrom(
-      minimumSize: const Size(56, 56),
-      backgroundColor: SteelPalette.action,
-      foregroundColor: Colors.white,
+      minimumSize: const Size(48, 48),
+      maximumSize: const Size(48, double.infinity),
+      padding: EdgeInsets.zero,
+      backgroundColor: SteelPalette.of(context).panel,
+      foregroundColor: SteelPalette.of(context).secondary,
       disabledBackgroundColor: SteelPalette.of(context).disabledFill,
       disabledForegroundColor: SteelPalette.of(context).disabledInk,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      side: BorderSide(color: SteelPalette.of(context).border),
     ),
     onSelected: (value) => setState(() {
-      projectFilter = value == 0 ? null : value;
+      if (tab == 1) {
+        customerFilter = value == 0 ? null : value;
+      } else {
+        projectFilter = value == 0 ? null : value;
+      }
       expandedRecordSections.clear();
     }),
     itemBuilder: (_) => [
       CheckedPopupMenuItem(
         value: 0,
-        checked: projectFilter == null,
-        child: const Text('All projects'),
+        checked: (tab == 1 ? customerFilter : projectFilter) == null,
+        child: Text(tab == 1 ? 'All customers' : 'All projects'),
       ),
-      for (final project in projects)
+      for (final row in tab == 1 ? customers : projects)
         CheckedPopupMenuItem(
-          value: project['id'] as int,
-          checked: projectFilter == project['id'],
-          child: Text(input(project, 'name')),
+          value: row['id'] as int,
+          checked: (tab == 1 ? customerFilter : projectFilter) == row['id'],
+          child: Text(input(row, 'name')),
         ),
     ],
   );
@@ -605,9 +636,8 @@ class _WorkspaceState extends State<Workspace> {
       dashboardSummary(),
       searchField(),
       const SizedBox(height: 6),
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
+      LayoutBuilder(
+        builder: (context, constraints) => Row(
           children: [
             for (final (value, label) in [
               ('All', 'All'),
@@ -615,28 +645,48 @@ class _WorkspaceState extends State<Workspace> {
               ('Pending', 'Pending ($pending)'),
               ('Drafts', 'Drafts (${drafts.length})'),
             ])
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  label: Text(label),
-                  selected: dashboardFilter == value,
-                  showCheckmark: false,
-                  selectedColor: SteelPalette.action,
-                  backgroundColor: SteelPalette.of(context).panel,
-                  labelStyle: TextStyle(
-                    color: dashboardFilter == value
-                        ? Colors.white
-                        : SteelPalette.of(context).secondary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  shape: StadiumBorder(
-                    side: BorderSide(
-                      color: dashboardFilter == value
-                          ? SteelPalette.action
-                          : SteelPalette.of(context).border,
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(right: value == 'Drafts' ? 0 : 4),
+                  child: Tooltip(
+                    message: label,
+                    child: ChoiceChip(
+                      label: SizedBox(
+                        width: double.infinity,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            constraints.maxWidth >= 360 ? label : value,
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                      visualDensity: VisualDensity.compact,
+                      selected: dashboardFilter == value,
+                      showCheckmark: false,
+                      selectedColor: SteelPalette.action,
+                      backgroundColor: SteelPalette.of(context).panel,
+                      labelStyle: TextStyle(
+                        color: dashboardFilter == value
+                            ? Colors.white
+                            : SteelPalette.of(context).secondary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                      ),
+                      shape: StadiumBorder(
+                        side: BorderSide(
+                          color: dashboardFilter == value
+                              ? SteelPalette.action
+                              : SteelPalette.of(context).border,
+                        ),
+                      ),
+                      onSelected: (_) =>
+                          setState(() => dashboardFilter = value),
                     ),
                   ),
-                  onSelected: (_) => setState(() => dashboardFilter = value),
                 ),
               ),
           ],
@@ -837,7 +887,7 @@ class _WorkspaceState extends State<Workspace> {
     return 'Updated ${dateLabel(input(row, 'updated'))}';
   }
 
-  Widget quoteTile(RecordRow row) {
+  Widget quoteTile(RecordRow row, {Future<void> Function()? onRefresh}) {
     final theme = Theme.of(context);
     final palette = SteelPalette.of(context);
     final subtitle = [
@@ -846,26 +896,31 @@ class _WorkspaceState extends State<Workspace> {
     ].where((value) => value.isNotEmpty).join(' · ');
     return Card(
       elevation: 0,
+      margin: const EdgeInsets.only(bottom: 8),
       child: InkWell(
-        onTap: () => openQuote(row),
+        onTap: () async {
+          await openQuote(row);
+          await onRefresh?.call();
+        },
         child: Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.all(10),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Container(
-                    width: 32,
-                    height: 36,
+                    width: 30,
+                    height: 32,
                     decoration: BoxDecoration(
                       color: palette.total,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Icon(
                       Icons.description_outlined,
-                      size: 22,
+                      size: 18,
                       color: palette.totalInk,
                     ),
                   ),
@@ -874,54 +929,65 @@ class _WorkspaceState extends State<Workspace> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                input(row, 'name'),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  height: 1.3,
-                                ),
-                              ),
-                            ),
-                            PopupMenuButton<String>(
-                              tooltip: 'Quotation actions',
-                              padding: EdgeInsets.zero,
-                              onSelected: (action) => action == 'revise'
-                                  ? edit(quote: row)
-                                  : openQuote(row),
-                              itemBuilder: (_) => const [
-                                PopupMenuItem(
-                                  value: 'open',
-                                  child: Text('Open quotation'),
-                                ),
-                                PopupMenuItem(
-                                  value: 'revise',
-                                  child: Text('Revise estimate'),
-                                ),
-                              ],
-                            ),
-                          ],
+                        Text(
+                          input(row, 'name'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            height: 1.3,
+                            fontSize: 14,
+                          ),
                         ),
+                        const SizedBox(height: 2),
                         Text(
                           subtitle,
-                          style: theme.textTheme.bodyMedium?.copyWith(
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
                             color: palette.secondary,
                           ),
                         ),
                       ],
                     ),
                   ),
+                  PopupMenuButton<String>(
+                    tooltip: 'Quotation actions',
+                    padding: EdgeInsets.zero,
+                    onSelected: (action) async {
+                      if (action == 'revise') {
+                        await edit(quote: row);
+                      } else {
+                        await openQuote(row);
+                      }
+                      await onRefresh?.call();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'open',
+                        child: Text('Open quotation'),
+                      ),
+                      PopupMenuItem(
+                        value: 'revise',
+                        child: Text('Revise estimate'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 4),
               QuotationStatusRow(
                 revision: row['revision'] as int,
                 status: input(row, 'status'),
                 amount: row['current'] as int,
+                statusControl: QuotationStatusButton(
+                  key: ValueKey('quote-status-${row['id']}'),
+                  store: store,
+                  quote: row,
+                  onChanged: () async {
+                    await reload();
+                    await onRefresh?.call();
+                  },
+                ),
               ),
             ],
           ),
@@ -983,29 +1049,19 @@ class _WorkspaceState extends State<Workspace> {
   }
 
   List<Widget> projectPage() {
-    final matching = projects
-        .where(
-          (row) => matches(row, [
-            'name',
-            'customer',
-            'company',
-            'address',
-            'phone',
-            'email',
-          ]),
-        )
-        .toList();
-    final withQuotes = matching
-        .where((row) => latestProjectQuotation(row['id']) != null)
-        .length;
-    final visible = matching
+    final visible = projects
         .where(
           (row) =>
-              projectRecordFilter == 'All' ||
-              (projectRecordFilter == 'With quotes' &&
-                  latestProjectQuotation(row['id']) != null) ||
-              (projectRecordFilter == 'No quotes' &&
-                  latestProjectQuotation(row['id']) == null),
+              (customerFilter == null ||
+                  row['customer_id'] == customerFilter) &&
+              matches(row, [
+                'name',
+                'customer',
+                'company',
+                'address',
+                'phone',
+                'email',
+              ]),
         )
         .toList();
     return [
@@ -1032,44 +1088,6 @@ class _WorkspaceState extends State<Workspace> {
           );
         },
       ),
-      const SizedBox(height: 10),
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            for (final (value, label) in [
-              ('All', 'All (${matching.length})'),
-              ('With quotes', 'With quotes ($withQuotes)'),
-              ('No quotes', 'No quotes (${matching.length - withQuotes})'),
-            ])
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  label: Text(label),
-                  selected: projectRecordFilter == value,
-                  showCheckmark: false,
-                  selectedColor: SteelPalette.action,
-                  backgroundColor: SteelPalette.of(context).panel,
-                  labelStyle: TextStyle(
-                    color: projectRecordFilter == value
-                        ? Colors.white
-                        : SteelPalette.of(context).secondary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  shape: StadiumBorder(
-                    side: BorderSide(
-                      color: projectRecordFilter == value
-                          ? SteelPalette.action
-                          : SteelPalette.of(context).border,
-                    ),
-                  ),
-                  onSelected: (_) =>
-                      setState(() => projectRecordFilter = value),
-                ),
-              ),
-          ],
-        ),
-      ),
       heading(context, 'Project records'),
       ...visible.map(projectTile),
       if (projects.isNotEmpty && visible.isEmpty)
@@ -1088,7 +1106,11 @@ class _WorkspaceState extends State<Workspace> {
           ),
         ),
       ...customers
-          .where((row) => matches(row, ['name', 'email', 'phone']))
+          .where(
+            (row) =>
+                (customerFilter == null || row['id'] == customerFilter) &&
+                matches(row, ['name', 'email', 'phone']),
+          )
           .map(
             (row) => RecordCard(
               icon: Icons.person_outline,
@@ -1125,13 +1147,127 @@ class _WorkspaceState extends State<Workspace> {
     ];
   }
 
+  Future<void> viewAllQuotationRecords({required bool saved}) async {
+    final selectedProject = projectFilter;
+    final query = search.trim().toLowerCase();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => StatefulBuilder(
+          builder: (pageContext, change) {
+            final items = (saved ? quotes : drafts)
+                .where(
+                  (row) =>
+                      (selectedProject == null ||
+                          row['project_id'] == selectedProject) &&
+                      (saved
+                              ? [
+                                  'name',
+                                  'project_name',
+                                  'customer',
+                                  'status',
+                                  'number',
+                                ]
+                              : ['name', 'project_name'])
+                          .any(
+                            (key) =>
+                                input(row, key).toLowerCase().contains(query),
+                          ),
+                )
+                .toList();
+            Future<void> refreshPage() async {
+              if (pageContext.mounted) change(() {});
+            }
+
+            return Scaffold(
+              appBar: steelAppBar(
+                pageContext,
+                saved ? 'Saved quotations' : 'Drafts',
+              ),
+              body: items.isEmpty
+                  ? Center(
+                      child: Text(
+                        saved
+                            ? 'No matching quotations.'
+                            : 'No matching drafts.',
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(16),
+                      itemCount: items.length,
+                      itemBuilder: (_, index) {
+                        final row = items[index];
+                        if (saved)
+                          return quoteTile(row, onRefresh: refreshPage);
+                        return RecordCard(
+                          icon: Icons.edit_note_outlined,
+                          title: input(row, 'name'),
+                          subtitle:
+                              '${row['project_name']} · Version ${row['version']}',
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () async {
+                            await edit(draft: row);
+                            await refreshPage();
+                          },
+                        );
+                      },
+                    ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   List<Widget> recordSection({
     required String title,
     required Iterable<RecordRow> records,
     required String emptyMessage,
     required Widget Function(RecordRow) tile,
+    bool fixedHeight = false,
   }) {
     final items = records.toList();
+    if (fixedHeight) {
+      final palette = SteelPalette.of(context);
+      return [
+        Row(
+          children: [
+            Expanded(child: heading(context, title)),
+            TextButton(
+              onPressed: items.isEmpty
+                  ? null
+                  : () => viewAllQuotationRecords(
+                      saved: title == 'Saved quotations',
+                    ),
+              child: Text('View All (${items.length})'),
+            ),
+          ],
+        ),
+        Container(
+          decoration: BoxDecoration(
+            color: palette.inset,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: palette.border),
+          ),
+          child: items.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(emptyMessage),
+                  ),
+                )
+              : ContentSizedRecordList(
+                  listKey: PageStorageKey<Object>((
+                    'content-record-section',
+                    title,
+                    projectFilter,
+                    search,
+                  )),
+                  itemCount: items.length,
+                  itemBuilder: (_, index) => tile(items[index]),
+                ),
+        ),
+      ];
+    }
     final expanded = expandedRecordSections.contains(title);
     final displayed = expanded ? items : items.take(5).toList();
     return [
@@ -1209,18 +1345,22 @@ class _WorkspaceState extends State<Workspace> {
       if (selected != null) projectTile(selected, selected: true),
       ...recordSection(
         title: 'Saved quotations',
+        fixedHeight: true,
         records: visibleQuotes,
         emptyMessage: 'No matching quotations.',
         tile: quoteTile,
       ),
       ...recordSection(
         title: 'Drafts',
+        fixedHeight: true,
         records: visibleDrafts,
         emptyMessage: 'No matching drafts.',
         tile: (row) => RecordCard(
           icon: Icons.edit_note_outlined,
           title: input(row, 'name'),
           subtitle: '${row['project_name']} · Version ${row['version']}',
+          maxTitleLines: 2,
+          maxSubtitleLines: 2,
           trailing: const Icon(Icons.chevron_right),
           onTap: () => edit(draft: row),
         ),
@@ -1559,44 +1699,7 @@ class _WorkspaceState extends State<Workspace> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: steelAppBar(
-      context,
-      pages[tab],
-      actions: tab == 0
-          ? [
-              IconButton(
-                tooltip: 'App settings',
-                onPressed: () => go(4),
-                icon: CircleAvatar(
-                  radius: 16,
-                  backgroundColor: SteelPalette.of(context).total,
-                  child: Text(
-                    'JS',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: SteelPalette.of(context).totalInk,
-                    ),
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Pending quotations',
-                onPressed: () => setState(() {
-                  search = '';
-                  searchController.clear();
-                  dashboardFilter = 'Pending';
-                }),
-                icon: Badge.count(
-                  count: quotes.where(pendingQuote).length,
-                  isLabelVisible: quotes.any(pendingQuote),
-                  child: const Icon(Icons.notifications_outlined),
-                ),
-              ),
-              const SizedBox(width: 8),
-            ]
-          : null,
-    ),
+    appBar: steelAppBar(context, pages[tab]),
     floatingActionButton:
         hasFloatingAdd &&
             recordsReady &&

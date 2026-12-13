@@ -244,88 +244,11 @@ class _QuoteDetailsState extends State<QuoteDetails> {
       if (!mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
-          builder: (context) => Scaffold(
-            appBar: steelAppBar(context, 'Quotation PDF · R$revision'),
-            body: Column(
-              children: [
-                if (legacyPrices)
-                  const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: RecordLabel(
-                      'Historical PDF · Unverified prices',
-                      tone: LabelTone.warning,
-                    ),
-                  ),
-                Expanded(
-                  child: PdfPreview(
-                    build: (_) => bytes,
-                    pdfFileName: file,
-                    canChangeOrientation: false,
-                    canChangePageFormat: false,
-                    canDebug: false,
-                    onError: (_, _) => const Center(
-                      child: Text('The PDF preview could not be displayed.'),
-                    ),
-                    allowPrinting: false,
-                    allowSharing: false,
-                  ),
-                ),
-              ],
-            ),
-            bottomNavigationBar: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Builder(
-                  builder: (context) => Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
-                    children: [
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.print_outlined),
-                        label: const Text('Print / Save PDF'),
-                        onPressed: () async {
-                          try {
-                            await Printing.layoutPdf(
-                              name: file,
-                              onLayout: (_) async => bytes,
-                            );
-                          } catch (_) {
-                            if (context.mounted) {
-                              notify(
-                                context,
-                                'The PDF could not be saved or printed.',
-                              );
-                            }
-                          }
-                        },
-                      ),
-                      FilledButton.icon(
-                        icon: const Icon(Icons.share_outlined),
-                        label: const Text('Share PDF'),
-                        onPressed: () async {
-                          final anchor =
-                              context.findRenderObject() as RenderBox?;
-                          try {
-                            await Printing.sharePdf(
-                              bytes: bytes,
-                              filename: file,
-                              bounds: anchor == null
-                                  ? null
-                                  : anchor.localToGlobal(Offset.zero) &
-                                        anchor.size,
-                            );
-                          } catch (_) {
-                            if (context.mounted) {
-                              notify(context, 'The PDF could not be shared.');
-                            }
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+          builder: (_) => _QuotationPdfPage(
+            bytes: bytes,
+            file: file,
+            revision: revision,
+            legacyPrices: legacyPrices,
           ),
         ),
       );
@@ -404,11 +327,11 @@ class _QuoteDetailsState extends State<QuoteDetails> {
   );
 
   Widget infoRow(IconData icon, String text) => Padding(
-    padding: const EdgeInsets.only(bottom: 7),
+    padding: const EdgeInsets.only(bottom: 6),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, size: 18, color: SteelPalette.of(context).secondary),
+        Icon(icon, size: 16, color: SteelPalette.of(context).secondary),
         const SizedBox(width: 8),
         Expanded(
           child: Text(
@@ -421,82 +344,34 @@ class _QuoteDetailsState extends State<QuoteDetails> {
     ),
   );
 
-  Widget quotationActions(RecordRow quote, String date, bool unverified) {
-    final palette = SteelPalette.of(context);
-    return Wrap(
-      spacing: 10,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
+  Widget quotationActions(RecordRow quote, String date) {
+    return Row(
       children: [
-        FilledButton.icon(
-          onPressed: documentBusy
-              ? null
-              : () => previewPdf(
-                  quote,
-                  quote['estimate_id'] as int,
-                  quote['revision'] as int,
-                  quote['current'] as int,
-                  date,
-                ),
-          icon: const Icon(Icons.picture_as_pdf_outlined),
-          label: Text(documentBusy ? 'Preparing PDF…' : 'Preview PDF'),
-        ),
-        PopupMenuButton<String>(
-          tooltip: 'Quotation actions',
-          enabled: !documentBusy,
-          onSelected: (action) => switch (action) {
-            'print' => exportPdf(quote, date, share: false),
-            'share' => exportPdf(quote, date, share: true),
-            'discount' => discount(quote),
-            'revise' => revise(quote),
-            _ => feedback(quote),
-          },
-          itemBuilder: (_) => [
-            const PopupMenuItem(
-              value: 'print',
-              child: Text('Print / Save PDF'),
-            ),
-            const PopupMenuItem(value: 'share', child: Text('Share PDF')),
-            const PopupMenuDivider(),
-            const PopupMenuItem(
-              value: 'feedback',
-              child: Text('Customer feedback'),
-            ),
-            const PopupMenuItem(
-              value: 'revise',
-              child: Text('Revise estimate'),
-            ),
-            PopupMenuItem(
-              value: 'discount',
-              enabled: !unverified && (quote['current'] as int) > 0,
-              child: const Text('Apply discount'),
-            ),
-          ],
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 48),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
-              color: documentBusy ? palette.disabledFill : palette.panel,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: palette.controlBorder),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.more_horiz,
-                  size: 20,
-                  color: documentBusy ? palette.disabledInk : palette.ink,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  'More',
-                  style: TextStyle(
-                    color: documentBusy ? palette.disabledInk : palette.ink,
+        Expanded(
+          child: FilledButton(
+            onPressed: documentBusy
+                ? null
+                : () => previewPdf(
+                    quote,
+                    quote['estimate_id'] as int,
+                    quote['revision'] as int,
+                    quote['current'] as int,
+                    date,
                   ),
-                ),
-              ],
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
             ),
+            child: Text(documentBusy ? 'Preparing PDF…' : 'Preview PDF'),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: OutlinedButton(
+            onPressed: documentBusy ? null : () => revise(quote),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+            ),
+            child: const Text('Revise'),
           ),
         ),
       ],
@@ -535,7 +410,6 @@ class _QuoteDetailsState extends State<QuoteDetails> {
         final current = quote['current'] as int;
         final savedCost = decode(quote['cost']);
         final unverified = store.unverifiedWorkPrices(savedCost).isNotEmpty;
-        final savedAmount = savedCost['quoted'] as int;
         final date = history.isEmpty
             ? originalDate
             : input(history.first, 'created');
@@ -549,36 +423,42 @@ class _QuoteDetailsState extends State<QuoteDetails> {
             24 + MediaQuery.paddingOf(context).bottom,
           ),
           children: [
-            quotationActions(quote, date, unverified),
-            const SizedBox(height: 14),
-            TotalPanel(
-              'Current quotation amount',
-              current,
-              details: Column(
+            quotationActions(quote, date),
+            const SizedBox(height: 12),
+            card(
+              Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text(
+                    'Current quotation amount',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: palette.secondary,
+                    ),
+                  ),
                   Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
+                    spacing: 12,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      RecordLabel('R${quote['revision']}'),
-                      RecordLabel.status(input(quote, 'status')),
+                      Text(
+                        peso(current),
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      QuotationStatusButton(
+                        store: store,
+                        quote: quote,
+                        onChanged: () async {
+                          refresh();
+                          await data;
+                        },
+                      ),
                     ],
                   ),
-                  if (originalDate.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      'Created ${dateLabel(originalDate)}',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: SteelPalette.navigationSecondary,
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),
-            const SizedBox(height: 14),
             if (unverified)
               Container(
                 margin: const EdgeInsets.only(bottom: 14),
@@ -611,11 +491,6 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                     ),
                     const SizedBox(height: 8),
                     const Text(legacyPriceRecovery),
-                    TextButton.icon(
-                      onPressed: documentBusy ? null : () => revise(quote),
-                      icon: const Icon(Icons.edit_outlined, size: 18),
-                      label: const Text('Revise estimate'),
-                    ),
                   ],
                 ),
               ),
@@ -627,39 +502,38 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                     input(quote, 'name'),
                     style: theme.textTheme.titleMedium?.copyWith(height: 1.3),
                   ),
-                  const SizedBox(height: 12),
-                  if (!input(quote, 'name').toLowerCase().contains(
-                    input(quote, 'project_name').toLowerCase(),
-                  ))
+                  const SizedBox(height: 8),
+                  if (input(quote, 'project_name').isNotEmpty)
                     infoRow(
                       Icons.folder_outlined,
                       input(quote, 'project_name'),
                     ),
-                  for (final (key, icon) in [
-                    ('customer', Icons.person_outline),
-                    ('company', Icons.business_outlined),
-                    ('address', Icons.location_on_outlined),
-                    ('phone', Icons.phone_outlined),
-                    ('email', Icons.email_outlined),
-                  ])
-                    if (input(quote, key).isNotEmpty)
-                      infoRow(icon, input(quote, key)),
-                  const Divider(height: 20),
-                  moneyRow(
-                    context,
-                    'Original amount',
-                    quote['original'] as int,
-                  ),
-                  if (current != savedAmount) ...[
-                    moneyRow(context, 'Saved estimate amount', savedAmount),
-                    moneyRow(
-                      context,
-                      'Discounts since the saved estimate',
-                      savedAmount - current,
+                  if (input(quote, 'customer').isNotEmpty ||
+                      input(quote, 'company').isNotEmpty)
+                    infoRow(
+                      Icons.person_outline,
+                      [
+                        input(quote, 'customer'),
+                        input(quote, 'company'),
+                      ].where((value) => value.isNotEmpty).join(' · '),
                     ),
-                  ],
-                  if (input(quote, 'remarks').isNotEmpty) ...[
-                    const SizedBox(height: 8),
+                  if (input(quote, 'address').isNotEmpty)
+                    infoRow(
+                      Icons.location_on_outlined,
+                      input(quote, 'address'),
+                    ),
+                  if (input(quote, 'phone').isNotEmpty ||
+                      input(quote, 'email').isNotEmpty)
+                    infoRow(
+                      Icons.contact_phone_outlined,
+                      [
+                        input(quote, 'phone'),
+                        input(quote, 'email'),
+                      ].where((value) => value.isNotEmpty).join(' · '),
+                    ),
+                  if (input(quote, 'remarks').isNotEmpty &&
+                      !statuses.contains(input(quote, 'remarks'))) ...[
+                    const SizedBox(height: 4),
                     Text(
                       input(quote, 'remarks'),
                       style: theme.textTheme.bodySmall?.copyWith(
@@ -698,9 +572,37 @@ class _QuoteDetailsState extends State<QuoteDetails> {
                 sample: widget.sample,
                 compact: true,
                 showBreakdown: false,
+                showTotal: false,
               ),
             ),
-            card(MaterialBreakdown(savedCost, sample: widget.sample)),
+            card(
+              MaterialBreakdown(
+                savedCost,
+                sample: widget.sample,
+                showStockPlans: false,
+              ),
+            ),
+            card(
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Quotation total',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Amount(
+                      current,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         );
       },
@@ -710,6 +612,158 @@ class _QuoteDetailsState extends State<QuoteDetails> {
 
 String dateLabel(String utc) =>
     DateFormat('MMM d, y · h:mm a').format(DateTime.parse(utc).toLocal());
+
+class _QuotationPdfPage extends StatefulWidget {
+  const _QuotationPdfPage({
+    required this.bytes,
+    required this.file,
+    required this.revision,
+    required this.legacyPrices,
+  });
+
+  final Uint8List bytes;
+  final String file;
+  final int revision;
+  final bool legacyPrices;
+
+  @override
+  State<_QuotationPdfPage> createState() => _QuotationPdfPageState();
+}
+
+class _QuotationPdfPageState extends State<_QuotationPdfPage> {
+  bool busy = false;
+
+  Future<void> export({required bool share, Rect? bounds}) async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      if (share) {
+        await Printing.sharePdf(
+          bytes: widget.bytes,
+          filename: widget.file,
+          bounds: bounds,
+        );
+      } else {
+        await Printing.layoutPdf(
+          name: widget.file,
+          onLayout: (_) async => widget.bytes,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        notify(
+          context,
+          share
+              ? 'The PDF could not be shared.'
+              : 'The PDF could not be saved or printed.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = SteelPalette.of(context);
+    return Scaffold(
+      appBar: AppBar(title: Text('PDF preview · R${widget.revision}')),
+      body: Column(
+        children: [
+          if (widget.legacyPrices)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Text(
+                'Historical PDF · Unverified prices',
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: palette.amberInk),
+              ),
+            ),
+          Expanded(
+            child: PdfPreview(
+              build: (_) => widget.bytes,
+              pdfFileName: widget.file,
+              useActions: false,
+              allowPrinting: false,
+              allowSharing: false,
+              canChangeOrientation: false,
+              canChangePageFormat: false,
+              canDebug: false,
+              maxPageWidth: 840,
+              scrollViewDecoration: BoxDecoration(color: palette.inset),
+              pdfPreviewPageDecoration: const BoxDecoration(
+                color: Colors.white,
+              ),
+              previewPageMargin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+              padding: const EdgeInsets.only(bottom: 12),
+              onError: (_, _) => const Center(
+                child: Text('The PDF preview could not be displayed.'),
+              ),
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: DecoratedBox(
+        decoration: BoxDecoration(
+          color: palette.panel,
+          border: Border(top: BorderSide(color: palette.border)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final share = Builder(
+                  builder: (buttonContext) => OutlinedButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () {
+                            final anchor = buttonContext.findRenderObject();
+                            export(
+                              share: true,
+                              bounds: anchor is RenderBox
+                                  ? anchor.localToGlobal(Offset.zero) &
+                                        anchor.size
+                                  : null,
+                            );
+                          },
+                    icon: const Icon(Icons.share_outlined, size: 20),
+                    label: const Text('Share PDF'),
+                  ),
+                );
+                final save = FilledButton.icon(
+                  onPressed: busy ? null : () => export(share: false),
+                  icon: const Icon(Icons.print_outlined, size: 20),
+                  label: const Text('Print / Save'),
+                );
+                final textScale =
+                    MediaQuery.textScalerOf(context).scale(14) / 14;
+                if (constraints.maxWidth < 320 * textScale) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [share, const SizedBox(height: 12), save],
+                  );
+                }
+                return IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: share),
+                      const SizedBox(width: 12),
+                      Expanded(child: save),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 Future<Uint8List> createPdf(
   RecordRow quote,

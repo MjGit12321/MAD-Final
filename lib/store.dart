@@ -690,6 +690,7 @@ class SteelStore {
           'number': next,
           'original': amount,
           'current': amount,
+          'status': 'Awaiting feedback',
           'updated': timestamp,
         });
       } else {
